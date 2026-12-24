@@ -1,0 +1,6 @@
+{
+  "name": "WaveShelf",
+  "description": "Organize and tag local sound files on Windows 10 with a hierarchical folder structure, favorite tags, waveform preview, and batch editing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
