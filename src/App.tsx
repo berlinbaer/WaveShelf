@@ -41,6 +41,7 @@ import { FileTable } from './components/FileTable';
 import { InspectorPane } from './components/InspectorPane';
 import { TransportBar } from './components/TransportBar';
 import { ExportModal, ShortcutsModal, TagManagerModal } from './components/Modals';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 interface FileSystemHandleLike {
   kind: 'file' | 'directory';
@@ -1275,6 +1276,8 @@ export default function App() {
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <OfflineIndicator />
 
       {/* Toast notifications with Undo */}
       {toasts.length > 0 && (

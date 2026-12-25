@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { FolderNode, SmartView } from '../types/library';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ToolbarProps {
   breadcrumbFolders: FolderNode[];
@@ -147,6 +148,8 @@ export function Toolbar({
             <Download className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Export</span>
           </button>
+
+          <PWAInstallButton />
 
           <button
             type="button"
