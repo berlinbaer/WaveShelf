@@ -18,11 +18,11 @@ import {
   SEED_TAGS,
 } from './data/seedLibrary';
 import {
-  decodeAudioFile,
   detectAudioFormat,
   getDescendantFolderIds,
   getFolderPathString,
   isAudioFileName,
+  readWavHeaderMeta,
 } from './utils/audioParser';
 import {
   clearLibraryState,
@@ -110,7 +110,29 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastClickedIdRef = useRef<string | null>(null);
 
-  const player = useAudioPlayer();
+  const handleLocalDecoded = useCallback(
+    (
+      fileId: string,
+      meta: { duration: number; sampleRate: number; channels: number; peaks: number[] }
+    ) => {
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.id === fileId
+            ? {
+                ...f,
+                duration: meta.duration,
+                sampleRate: meta.sampleRate,
+                channels: meta.channels,
+                peaks: meta.peaks,
+              }
+            : f
+        )
+      );
+    },
+    []
+  );
+
+  const player = useAudioPlayer(undefined, handleLocalDecoded);
 
   // Sync dark class on <html>
   useEffect(() => {
@@ -525,7 +547,8 @@ export default function App() {
     [files, selectedIds]
   );
 
-  // File importing (real File objects + real Web Audio decoding)
+  // Fast folder indexing: registers local File references without upfront PCM decoding.
+  // Audio buffers and waveforms are decoded lazily when played so large folders open instantly.
   const importAudioEntries = useCallback(
     async (
       entries: Array<{ file: File; pathSegments: string[] }>,
@@ -539,7 +562,6 @@ export default function App() {
 
       setIsImporting(true);
       try {
-        const audioCtx = player.getAudioContext();
         let nextFolders = [...folders];
         const newFiles: SoundFile[] = [];
         const fallbackFolderId =
@@ -549,7 +571,10 @@ export default function App() {
           setRootDriveLabel(customRootLabel);
         }
 
-        for (const entry of audioEntries) {
+        const placeholderPeaks = Array.from({ length: 96 }, () => 0.14);
+
+        for (let i = 0; i < audioEntries.length; i++) {
+          const entry = audioEntries[i];
           const folderRes =
             entry.pathSegments.length > 0
               ? ensureFolderPath(entry.pathSegments, nextFolders, null)
@@ -558,31 +583,34 @@ export default function App() {
           const folderId = folderRes.leafId ?? fallbackFolderId;
 
           const id = makeId('local');
-          let duration = 0;
-          let sampleRate = 48000;
-          let channels = 2;
-          let peaks: number[] = Array.from({ length: 96 }, () => 0.25);
+          const ext = detectAudioFormat(entry.file.name);
+          player.registerLocalFile(id, entry.file);
 
-          try {
-            const decoded = await decodeAudioFile(entry.file, audioCtx);
-            duration = decoded.duration;
-            sampleRate = decoded.sampleRate;
-            channels = decoded.channels;
-            peaks = decoded.peaks;
-            player.registerDecodedBuffer(id, decoded.buffer);
-          } catch {
-            // Keep metadata fallback if codec cannot be decoded in browser
+          let duration = 0;
+          let sampleRate = 0;
+          let channels = 2;
+          let bitDepth = 16;
+
+          // Read lightweight WAV header only (<=64 KB, no PCM decoding)
+          if (ext === 'WAV' && audioEntries.length <= 500) {
+            const wavMeta = await readWavHeaderMeta(entry.file);
+            if (wavMeta) {
+              duration = wavMeta.duration;
+              sampleRate = wavMeta.sampleRate;
+              channels = wavMeta.channels;
+              bitDepth = wavMeta.bitDepth;
+            }
           }
 
           newFiles.push({
             id,
             name: entry.file.name,
-            extension: detectAudioFormat(entry.file.name),
+            extension: ext,
             folderId,
             relativePath: [...entry.pathSegments, entry.file.name].join('\\'),
             duration,
             sampleRate,
-            bitDepth: 16,
+            bitDepth,
             channels,
             sizeBytes: entry.file.size,
             tagIds: [],
@@ -593,7 +621,7 @@ export default function App() {
             notes: '',
             dateAdded: Date.now(),
             lastModified: entry.file.lastModified || Date.now(),
-            peaks,
+            peaks: placeholderPeaks,
             source: 'local',
           });
         }
@@ -606,7 +634,7 @@ export default function App() {
         setSelectedFolderId(null);
 
         showToast(
-          `Imported ${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'}`,
+          `Added ${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'} — click play to load waveform`,
           'success'
         );
       } finally {

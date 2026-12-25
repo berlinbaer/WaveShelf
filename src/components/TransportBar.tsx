@@ -9,7 +9,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { SoundFile } from '../types/library';
-import { formatDurationLong } from '../utils/audioParser';
+import { formatDurationLong, formatSampleRate } from '../utils/audioParser';
 import { WaveformCanvas } from './WaveformCanvas';
 
 interface TransportBarProps {
@@ -63,7 +63,9 @@ export function TransportBar({
               {activeFile.name}
             </div>
             <div className="text-[11px] font-mono text-[#64748B] dark:text-[#8E99AB] truncate">
-              {activeFile.extension} · {Math.round(activeFile.sampleRate / 1000)} kHz · {activeFile.channels === 1 ? 'Mono' : 'Stereo'}
+              {activeFile.extension}
+              {activeFile.sampleRate > 0 ? ` · ${formatSampleRate(activeFile.sampleRate)}` : ''}
+              {activeFile.duration > 0 ? ` · ${activeFile.channels === 1 ? 'Mono' : 'Stereo'}` : ''}
             </div>
           </>
         ) : (

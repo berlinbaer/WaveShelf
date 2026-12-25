@@ -61,6 +61,62 @@ export async function decodeAudioFile(
   };
 }
 
+/**
+ * Reads RIFF/WAVE header metadata (sample rate, channels, bit depth, duration)
+ * from the start of the file without decoding PCM audio into memory.
+ */
+export async function readWavHeaderMeta(
+  file: File
+): Promise<{ duration: number; sampleRate: number; channels: number; bitDepth: number } | null> {
+  try {
+    const sliceLen = Math.min(file.size, 65536);
+    const buf = await file.slice(0, sliceLen).arrayBuffer();
+    const view = new DataView(buf);
+    if (view.byteLength < 44) return null;
+
+    const readTag = (offset: number) =>
+      String.fromCharCode(
+        view.getUint8(offset),
+        view.getUint8(offset + 1),
+        view.getUint8(offset + 2),
+        view.getUint8(offset + 3)
+      );
+
+    if (readTag(0) !== 'RIFF' || readTag(8) !== 'WAVE') return null;
+
+    let offset = 12;
+    let channels = 0;
+    let sampleRate = 0;
+    let byteRate = 0;
+    let bitDepth = 0;
+    let dataSize = 0;
+
+    while (offset + 8 <= view.byteLength) {
+      const id = readTag(offset);
+      const size = view.getUint32(offset + 4, true);
+      const payload = offset + 8;
+
+      if (id === 'fmt ' && payload + 16 <= view.byteLength) {
+        channels = view.getUint16(payload + 2, true);
+        sampleRate = view.getUint32(payload + 4, true);
+        byteRate = view.getUint32(payload + 8, true);
+        bitDepth = view.getUint16(payload + 14, true);
+      } else if (id === 'data') {
+        dataSize = size;
+        break;
+      }
+
+      offset = payload + size + (size % 2);
+    }
+
+    if (!sampleRate || !channels) return null;
+    const duration = byteRate > 0 && dataSize > 0 ? dataSize / byteRate : 0;
+    return { duration, sampleRate, channels, bitDepth: bitDepth || 16 };
+  } catch {
+    return null;
+  }
+}
+
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00.0';
   const mins = Math.floor(seconds / 60);

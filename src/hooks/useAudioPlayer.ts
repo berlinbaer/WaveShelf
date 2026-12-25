@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SoundFile } from '../types/library';
 import { synthesizePresetBuffer } from '../utils/audioSynth';
+import { decodeAudioFile, DecodedAudioMeta } from '../utils/audioParser';
+
+const MAX_CACHED_BUFFERS = 16;
 
 interface AudioPlayerControls {
   playingId: string | null;
@@ -17,20 +20,27 @@ interface AudioPlayerControls {
   seek: (seconds: number) => void;
   stop: () => void;
   registerDecodedBuffer: (fileId: string, buffer: AudioBuffer) => void;
+  registerLocalFile: (fileId: string, file: File) => void;
   getAudioContext: () => AudioContext;
 }
 
-export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPlayerControls {
+export function useAudioPlayer(
+  onTrackEnded?: (fileId: string) => void,
+  onLocalDecoded?: (fileId: string, meta: Omit<DecodedAudioMeta, 'buffer'>) => void
+): AudioPlayerControls {
   const ctxRef = useRef<AudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const bufferCacheRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const localFileMapRef = useRef<Map<string, File>>(new Map());
   const rafRef = useRef<number | null>(null);
   const activeFileRef = useRef<SoundFile | null>(null);
+  const requestIdRef = useRef(0);
   const startedAtRef = useRef<number>(0);
   const offsetRef = useRef<number>(0);
   const loopRef = useRef<boolean>(false);
   const onEndedRef = useRef(onTrackEnded);
+  const onLocalDecodedRef = useRef(onLocalDecoded);
 
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -44,6 +54,10 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
   }, [onTrackEnded]);
 
   useEffect(() => {
+    onLocalDecodedRef.current = onLocalDecoded;
+  }, [onLocalDecoded]);
+
+  useEffect(() => {
     loopRef.current = loop;
     if (sourceRef.current) {
       sourceRef.current.loop = loop;
@@ -52,7 +66,9 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
 
   const getAudioContext = useCallback(() => {
     if (!ctxRef.current) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       const gain = ctx.createGain();
       gain.gain.value = volume;
@@ -86,24 +102,69 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
     }
   }, []);
 
+  const cacheBuffer = useCallback((fileId: string, buffer: AudioBuffer) => {
+    const cache = bufferCacheRef.current;
+    if (cache.has(fileId)) {
+      cache.delete(fileId);
+    }
+    cache.set(fileId, buffer);
+    // Simple LRU eviction to prevent huge RAM usage on large sound libraries
+    while (cache.size > MAX_CACHED_BUFFERS) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }, []);
+
+  const registerDecodedBuffer = useCallback(
+    (fileId: string, buffer: AudioBuffer) => {
+      cacheBuffer(fileId, buffer);
+    },
+    [cacheBuffer]
+  );
+
+  const registerLocalFile = useCallback((fileId: string, file: File) => {
+    localFileMapRef.current.set(fileId, file);
+  }, []);
+
   const getOrCreateBuffer = useCallback(
-    (file: SoundFile): AudioBuffer | null => {
+    async (file: SoundFile): Promise<AudioBuffer | null> => {
       const cached = bufferCacheRef.current.get(file.id);
-      if (cached) return cached;
+      if (cached) {
+        // Promote as most recently used
+        cacheBuffer(file.id, cached);
+        return cached;
+      }
+
       if (file.source === 'sample' && file.synthPreset) {
         const ctx = getAudioContext();
         const synthesized = synthesizePresetBuffer(ctx, file.synthPreset, file.duration);
-        bufferCacheRef.current.set(file.id, synthesized);
+        cacheBuffer(file.id, synthesized);
         return synthesized;
       }
+
+      const localFile = localFileMapRef.current.get(file.id);
+      if (localFile) {
+        try {
+          const ctx = getAudioContext();
+          const decoded = await decodeAudioFile(localFile, ctx);
+          cacheBuffer(file.id, decoded.buffer);
+          onLocalDecodedRef.current?.(file.id, {
+            duration: decoded.duration,
+            sampleRate: decoded.sampleRate,
+            channels: decoded.channels,
+            peaks: decoded.peaks,
+          });
+          return decoded.buffer;
+        } catch {
+          return null;
+        }
+      }
+
       return null;
     },
-    [getAudioContext]
+    [cacheBuffer, getAudioContext]
   );
-
-  const registerDecodedBuffer = useCallback((fileId: string, buffer: AudioBuffer) => {
-    bufferCacheRef.current.set(fileId, buffer);
-  }, []);
 
   const tick = useCallback(() => {
     const ctx = ctxRef.current;
@@ -130,6 +191,7 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
 
   const playFile = useCallback(
     async (file: SoundFile, startOffset = 0) => {
+      const reqId = ++requestIdRef.current;
       const ctx = getAudioContext();
       if (ctx.state === 'suspended') {
         await ctx.resume();
@@ -137,13 +199,14 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
 
       stopSourceNode();
       stopRaf();
-
-      const buffer = getOrCreateBuffer(file);
       activeFileRef.current = file;
       setPlayingId(file.id);
 
+      const buffer = await getOrCreateBuffer(file);
+      // Bail if user clicked another file while this one was decoding
+      if (requestIdRef.current !== reqId) return;
+
       if (!buffer) {
-        // Local file handle not loaded into memory yet (e.g. after refresh)
         setIsPlaying(false);
         setDuration(file.duration);
         setCurrentTime(0);
@@ -196,6 +259,7 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
   }, [duration, isPlaying, stopRaf, stopSourceNode]);
 
   const stop = useCallback(() => {
+    requestIdRef.current++;
     stopSourceNode();
     stopRaf();
     offsetRef.current = 0;
@@ -207,7 +271,12 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
     async (file: SoundFile) => {
       if (playingId === file.id && isPlaying) {
         pause();
-      } else if (playingId === file.id && !isPlaying && offsetRef.current > 0 && offsetRef.current < (duration || file.duration) - 0.05) {
+      } else if (
+        playingId === file.id &&
+        !isPlaying &&
+        offsetRef.current > 0 &&
+        offsetRef.current < (duration || file.duration) - 0.05
+      ) {
         await playFile(file, offsetRef.current);
       } else {
         await playFile(file, 0);
@@ -267,6 +336,7 @@ export function useAudioPlayer(onTrackEnded?: (fileId: string) => void): AudioPl
     seek,
     stop,
     registerDecodedBuffer,
+    registerLocalFile,
     getAudioContext,
   };
 }

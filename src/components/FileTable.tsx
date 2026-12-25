@@ -324,7 +324,7 @@ export function FileTable({
                 </td>
 
                 <td className="px-3 py-1 text-[12px] font-mono tabular-nums text-right text-[#334155] dark:text-[#CBD5E1] whitespace-nowrap">
-                  {formatDuration(file.duration)}
+                  {file.duration > 0 ? formatDuration(file.duration) : '—'}
                 </td>
 
                 <td className="px-3 py-1 text-[12px] font-mono tabular-nums text-right text-[#5B6574] dark:text-[#94A3B8] whitespace-nowrap hidden xl:table-cell">
