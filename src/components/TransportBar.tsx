@@ -20,6 +20,7 @@ interface TransportBarProps {
   volume: number;
   loop: boolean;
   autoPlayOnSelect: boolean;
+  startAt20Percent: boolean;
   isDark: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -28,6 +29,7 @@ interface TransportBarProps {
   onVolumeChange: (v: number) => void;
   onToggleLoop: () => void;
   onToggleAutoPlay: () => void;
+  onToggleStartAt20Percent: () => void;
 }
 
 export function TransportBar({
@@ -38,6 +40,7 @@ export function TransportBar({
   volume,
   loop,
   autoPlayOnSelect,
+  startAt20Percent,
   isDark,
   onTogglePlay,
   onPrev,
@@ -46,6 +49,7 @@ export function TransportBar({
   onVolumeChange,
   onToggleLoop,
   onToggleAutoPlay,
+  onToggleStartAt20Percent,
 }: TransportBarProps) {
   const effectiveDuration = duration > 0 ? duration : activeFile?.duration ?? 0;
   const progress = effectiveDuration > 0 ? currentTime / effectiveDuration : 0;
@@ -150,6 +154,7 @@ export function TransportBar({
         <button
           type="button"
           onClick={onToggleAutoPlay}
+          aria-pressed={autoPlayOnSelect}
           title="Automatically play sounds when selected"
           className={`hidden md:inline-flex h-8 px-2.5 items-center rounded border text-[12px] transition-colors whitespace-nowrap ${
             autoPlayOnSelect
@@ -158,6 +163,20 @@ export function TransportBar({
           }`}
         >
           Auto-play
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleStartAt20Percent}
+          aria-pressed={startAt20Percent}
+          title="Start track playback at 20% of the track"
+          className={`hidden md:inline-flex h-8 px-2.5 items-center rounded border text-[12px] font-mono tabular-nums transition-colors whitespace-nowrap ${
+            startAt20Percent
+              ? 'border-[#0067C0]/50 dark:border-[#4CC2FF]/50 bg-[#E3EEF8] dark:bg-[#1D3247] text-[#004A8C] dark:text-[#7CD0FF] font-medium'
+              : 'border-[#D4DAE3] dark:border-[#2C3544] text-[#5B6574] dark:text-[#94A3B8] hover:bg-[#ECEFF3] dark:hover:bg-[#1E242E]'
+          }`}
+        >
+          20%
         </button>
 
         <div className="hidden md:flex items-center gap-1.5 pl-1">

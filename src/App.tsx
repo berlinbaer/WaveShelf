@@ -120,6 +120,7 @@ export default function App() {
     (initialState?.files ?? SEED_FILES).length > 0 ? (initialState?.files ?? SEED_FILES)[0].id : null
   );
   const [autoPlayOnSelect, setAutoPlayOnSelect] = useState(false);
+  const [startAt20Percent, setStartAt20Percent] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
@@ -190,6 +191,10 @@ export default function App() {
   );
 
   const player = useAudioPlayer(undefined, handleLocalDecoded, handlePlaybackError);
+
+  useEffect(() => {
+    player.setStartRatio(startAt20Percent ? 0.2 : 0);
+  }, [player, startAt20Percent]);
 
   // Sync dark class on <html>
   useEffect(() => {
@@ -938,7 +943,7 @@ export default function App() {
 
       if (autoPlayOnSelect) {
         const target = files.find((f) => f.id === fileId);
-        if (target) void player.playFile(target, 0);
+        if (target) void player.playFile(target);
       }
     },
     [autoPlayOnSelect, files, player, visibleFiles]
@@ -983,7 +988,7 @@ export default function App() {
       setFocusedId(nextFile.id);
       setSelectedIds([nextFile.id]);
       lastClickedIdRef.current = nextFile.id;
-      void player.playFile(nextFile, 0);
+      void player.playFile(nextFile);
     },
     [activePlaybackFile, focusedId, player, visibleFiles]
   );
@@ -1042,7 +1047,7 @@ export default function App() {
         setSelectedIds([nextFile.id]);
         lastClickedIdRef.current = nextFile.id;
         if (autoPlayOnSelect) {
-          void player.playFile(nextFile, 0);
+          void player.playFile(nextFile);
         }
         return;
       }
@@ -1434,6 +1439,8 @@ export default function App() {
           }
           isWritingTags={isWritingTags}
           onWriteTagsToFiles={() => void handleWriteTagsToSelected()}
+          canSkipTrack={visibleFiles.length > 0}
+          onNextTrack={() => handleStepTrack(1)}
         />
       </div>
 
@@ -1452,6 +1459,7 @@ export default function App() {
         volume={player.volume}
         loop={player.loop}
         autoPlayOnSelect={autoPlayOnSelect}
+        startAt20Percent={startAt20Percent}
         isDark={isDark}
         onTogglePlay={() => {
           if (activePlaybackFile) void player.togglePlay(activePlaybackFile);
@@ -1470,6 +1478,7 @@ export default function App() {
         onVolumeChange={player.setVolume}
         onToggleLoop={() => player.setLoop(!player.loop)}
         onToggleAutoPlay={() => setAutoPlayOnSelect((v) => !v)}
+        onToggleStartAt20Percent={() => setStartAt20Percent((v) => !v)}
       />
 
       {/* Hidden local file/folder/JSON inputs */}

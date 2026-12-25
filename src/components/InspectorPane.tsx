@@ -6,6 +6,7 @@ import {
   Play,
   Plus,
   Save,
+  SkipForward,
   Star,
   X,
 } from 'lucide-react';
@@ -44,6 +45,8 @@ interface InspectorPaneProps {
   writableSelectedCount: number;
   isWritingTags: boolean;
   onWriteTagsToFiles: () => void;
+  canSkipTrack: boolean;
+  onNextTrack: () => void;
 }
 
 export function InspectorPane({
@@ -71,6 +74,8 @@ export function InspectorPane({
   writableSelectedCount,
   isWritingTags,
   onWriteTagsToFiles,
+  canSkipTrack,
+  onNextTrack,
 }: InspectorPaneProps) {
   const [newTagName, setNewTagName] = useState('');
   const [pinNewTag, setPinNewTag] = useState(true);
@@ -279,41 +284,53 @@ export function InspectorPane({
           )}
         </div>
 
-        {/* Create new tag inline */}
-        <form onSubmit={handleCreateTag} className="space-y-1.5">
-          <label htmlFor="inspector-new-tag" className="block text-[12px] font-medium text-[#334155] dark:text-[#CBD5E1]">
-            Add tag
-          </label>
-          <div className="flex items-center gap-1.5">
-            <input
-              id="inspector-new-tag"
-              value={newTagName}
-              onChange={(e) => setNewTagName(e.target.value)}
-              placeholder="Type a tag name..."
-              className="flex-1 min-w-0 h-8 px-2.5 text-[12.5px] rounded border border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#14171F] dark:text-[#E6E9EF] focus:border-[#0067C0] dark:focus:border-[#4CC2FF] outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => setPinNewTag((v) => !v)}
-              aria-label={pinNewTag ? 'New tag will be favorited' : 'New tag will not be favorited'}
-              title={pinNewTag ? 'Pin to Favorite tags' : 'Create as regular tag'}
-              className={`w-8 h-8 flex items-center justify-center rounded border transition-colors shrink-0 ${
-                pinNewTag
-                  ? 'border-[#C68A1E] bg-[#FDF6E7] dark:bg-[#2F2513] text-[#B37B16] dark:text-[#F0B442]'
-                  : 'border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#94A3B8]'
-              }`}
-            >
-              <Star className={`w-3.5 h-3.5 ${pinNewTag ? 'fill-current' : ''}`} />
-            </button>
-            <button
-              type="submit"
-              aria-label="Create and apply tag"
-              className="w-8 h-8 flex items-center justify-center rounded bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-[#0B121E] hover:bg-[#0058A6] dark:hover:bg-[#6AD0FF] transition-colors shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
-        </form>
+        {/* Create new tag inline + quick next track */}
+        <div className="space-y-2">
+          <form onSubmit={handleCreateTag} className="space-y-1.5">
+            <label htmlFor="inspector-new-tag" className="block text-[12px] font-medium text-[#334155] dark:text-[#CBD5E1]">
+              Add tag
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="inspector-new-tag"
+                value={newTagName}
+                onChange={(e) => setNewTagName(e.target.value)}
+                placeholder="Type a tag name..."
+                className="flex-1 min-w-0 h-8 px-2.5 text-[12.5px] rounded border border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#14171F] dark:text-[#E6E9EF] focus:border-[#0067C0] dark:focus:border-[#4CC2FF] outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setPinNewTag((v) => !v)}
+                aria-label={pinNewTag ? 'New tag will be favorited' : 'New tag will not be favorited'}
+                title={pinNewTag ? 'Pin to Favorite tags' : 'Create as regular tag'}
+                className={`w-8 h-8 flex items-center justify-center rounded border transition-colors shrink-0 ${
+                  pinNewTag
+                    ? 'border-[#C68A1E] bg-[#FDF6E7] dark:bg-[#2F2513] text-[#B37B16] dark:text-[#F0B442]'
+                    : 'border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#94A3B8]'
+                }`}
+              >
+                <Star className={`w-3.5 h-3.5 ${pinNewTag ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="submit"
+                aria-label="Create and apply tag"
+                className="w-8 h-8 flex items-center justify-center rounded bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-[#0B121E] hover:bg-[#0058A6] dark:hover:bg-[#6AD0FF] transition-colors shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+
+          <button
+            type="button"
+            onClick={onNextTrack}
+            disabled={!canSkipTrack}
+            className="w-full h-8 px-3 rounded border border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#14171F] dark:text-[#E6E9EF] text-[12px] font-semibold tracking-wide inline-flex items-center justify-center gap-1.5 hover:bg-[#EDF2F7] dark:hover:bg-[#1B2230] hover:border-[#0067C0]/60 dark:hover:border-[#4CC2FF]/60 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+          >
+            <SkipForward className="w-3.5 h-3.5 shrink-0" />
+            <span>NEXT TRACK</span>
+          </button>
+        </div>
 
         {/* Other tags list */}
         <div className="space-y-2">

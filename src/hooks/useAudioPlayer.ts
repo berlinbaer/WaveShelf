@@ -16,6 +16,7 @@ interface AudioPlayerControls {
   loop: boolean;
   setVolume: (v: number) => void;
   setLoop: (loop: boolean) => void;
+  setStartRatio: (ratio: number) => void;
   playFile: (file: SoundFile, startOffset?: number) => Promise<void>;
   pause: () => void;
   togglePlay: (file: SoundFile) => Promise<void>;
@@ -43,6 +44,7 @@ export function useAudioPlayer(
   const startedAtRef = useRef<number>(0);
   const offsetRef = useRef<number>(0);
   const loopRef = useRef<boolean>(false);
+  const startRatioRef = useRef<number>(0);
   const volumeRef = useRef<number>(0.8);
   const onEndedRef = useRef(onTrackEnded);
   const onLocalDecodedRef = useRef(onLocalDecoded);
@@ -232,7 +234,7 @@ export function useAudioPlayer(
   }, [stopRaf]);
 
   const playFile = useCallback(
-    async (file: SoundFile, startOffset = 0) => {
+    async (file: SoundFile, startOffset?: number) => {
       const reqId = ++requestIdRef.current;
       stopSourceNode();
       stopRaf();
@@ -269,7 +271,11 @@ export function useAudioPlayer(
         gainRef.current = gain;
       }
 
-      const safeOffset = Math.max(0, Math.min(startOffset, Math.max(0, buffer.duration - 0.01)));
+      const resolvedOffset =
+        startOffset !== undefined
+          ? startOffset
+          : Math.max(0, Math.min(0.99, startRatioRef.current)) * buffer.duration;
+      const safeOffset = Math.max(0, Math.min(resolvedOffset, Math.max(0, buffer.duration - 0.01)));
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.loop = loopRef.current;
@@ -342,7 +348,7 @@ export function useAudioPlayer(
       ) {
         await playFile(file, offsetRef.current);
       } else {
-        await playFile(file, 0);
+        await playFile(file);
       }
     },
     [duration, isPlaying, pause, playFile, playingId]
@@ -375,6 +381,10 @@ export function useAudioPlayer(
     setLoopState(next);
   }, []);
 
+  const setStartRatio = useCallback((ratio: number) => {
+    startRatioRef.current = Math.max(0, Math.min(0.99, ratio));
+  }, []);
+
   useEffect(() => {
     return () => {
       requestIdRef.current++;
@@ -398,6 +408,7 @@ export function useAudioPlayer(
     loop,
     setVolume,
     setLoop,
+    setStartRatio,
     playFile,
     pause,
     togglePlay,
