@@ -26,14 +26,22 @@ import {
 } from './utils/audioParser';
 import {
   clearLibraryState,
+  DEFAULT_PANE_WIDTHS,
   exportLibraryCsv,
   exportLibraryJson,
   exportWindowsPowerShellScript,
   loadLibraryState,
+  loadPaneWidths,
   loadThemePreference,
   saveLibraryState,
+  savePaneWidths,
   saveThemePreference,
 } from './utils/storage';
+import {
+  ensureUniqueTagColors,
+  getTagBubbleColor,
+  pickUniqueTagColor,
+} from './utils/tagColors';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { FolderSidebar } from './components/FolderSidebar';
 import { Toolbar } from './components/Toolbar';
@@ -42,6 +50,7 @@ import { InspectorPane } from './components/InspectorPane';
 import { TransportBar } from './components/TransportBar';
 import { ExportModal, ShortcutsModal, TagManagerModal } from './components/Modals';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ResizeHandle } from './components/ResizeHandle';
 
 interface FileSystemHandleLike {
   kind: 'file' | 'directory';
@@ -71,8 +80,13 @@ export default function App() {
   const [folders, setFolders] = useState<FolderNode[]>(
     initialState?.folders ?? SEED_FOLDERS
   );
-  const [tags, setTags] = useState<TagItem[]>(initialState?.tags ?? SEED_TAGS);
+  const [tags, setTags] = useState<TagItem[]>(() =>
+    ensureUniqueTagColors(initialState?.tags ?? SEED_TAGS)
+  );
   const [files, setFiles] = useState<SoundFile[]>(initialState?.files ?? SEED_FILES);
+
+  // Resizable desktop frame widths (persisted)
+  const [paneWidths, setPaneWidths] = useState(() => loadPaneWidths());
 
   // UI & theme state
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
@@ -149,6 +163,11 @@ export default function App() {
   useEffect(() => {
     saveLibraryState({ rootDriveLabel, folders, tags, files });
   }, [rootDriveLabel, folders, tags, files]);
+
+  // Auto-persist pane widths
+  useEffect(() => {
+    savePaneWidths(paneWidths);
+  }, [paneWidths]);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'neutral', undoAction?: () => void) => {
@@ -489,6 +508,7 @@ export default function App() {
         id: makeId('t'),
         name,
         favorite,
+        color: pickUniqueTagColor(tags.map((t) => t.color)),
         createdAt: Date.now(),
       };
       setTags((prev) => [...prev, newTag]);
@@ -512,6 +532,10 @@ export default function App() {
 
   const handleRenameTag = useCallback((tagId: string, name: string) => {
     setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, name } : t)));
+  }, []);
+
+  const handleChangeTagColor = useCallback((tagId: string, color: string) => {
+    setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, color } : t)));
   }, []);
 
   const handleDeleteTag = useCallback(
@@ -855,7 +879,7 @@ export default function App() {
         }
         setRootDriveLabel(data.rootDriveLabel || DEFAULT_DRIVE_LABEL);
         setFolders(data.folders);
-        setTags(data.tags);
+        setTags(ensureUniqueTagColors(data.tags));
         setFiles(data.files);
         setSelectedIds(data.files[0] ? [data.files[0].id] : []);
         setFocusedId(data.files[0]?.id ?? null);
@@ -971,6 +995,7 @@ export default function App() {
       {/* Main 3-pane Windows 10 Explorer workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <FolderSidebar
+          width={paneWidths.left}
           rootDriveLabel={rootDriveLabel}
           folders={folders}
           tags={tags}
@@ -1006,6 +1031,20 @@ export default function App() {
           onQuickCreateTag={(name, fav) => handleCreateTag(name, fav, false)}
           mobileOpen={mobileSidebarOpen}
           onCloseMobile={() => setMobileSidebarOpen(false)}
+        />
+
+        <ResizeHandle
+          side="left"
+          ariaLabel="Resize folder sidebar"
+          onResize={(dx) =>
+            setPaneWidths((prev) => ({
+              ...prev,
+              left: Math.max(180, Math.min(640, prev.left + dx)),
+            }))
+          }
+          onReset={() =>
+            setPaneWidths((prev) => ({ ...prev, left: DEFAULT_PANE_WIDTHS.left }))
+          }
         />
 
         {/* Center workspace column */}
@@ -1044,15 +1083,20 @@ export default function App() {
               <Star className="w-3.5 h-3.5 text-[#C68A1E] dark:text-[#F0B442] shrink-0 fill-current" />
               {favoriteTags.map((tag) => {
                 const allHave = selectedFiles.every((f) => f.tagIds.includes(tag.id));
+                const color = getTagBubbleColor(tag);
                 return (
                   <button
                     key={tag.id}
                     type="button"
                     onClick={() => handleToggleTagOnSelected(tag.id)}
-                    className={`h-7 px-2.5 rounded text-[12px] border whitespace-nowrap shrink-0 ${
-                      allHave
-                        ? 'bg-[#0067C0] dark:bg-[#4CC2FF] border-[#0067C0] dark:border-[#4CC2FF] text-white dark:text-[#0B121E] font-medium'
-                        : 'bg-white dark:bg-[#191F29] border-[#CBD5E1] dark:border-[#2C3544] text-[#334155] dark:text-[#CBD5E1]'
+                    style={{
+                      backgroundColor: allHave ? color : 'transparent',
+                      borderColor: color,
+                      borderWidth: '2px',
+                      borderStyle: 'solid',
+                    }}
+                    className={`h-7 px-3 rounded-full text-[12px] font-medium whitespace-nowrap shrink-0 transition-all ${
+                      allHave ? 'text-black' : 'text-[#14171F] dark:text-white hover:opacity-85'
                     }`}
                   >
                     {tag.name}
@@ -1108,7 +1152,22 @@ export default function App() {
           />
         </main>
 
+        <ResizeHandle
+          side="right"
+          ariaLabel="Resize tag inspector panel"
+          onResize={(dx) =>
+            setPaneWidths((prev) => ({
+              ...prev,
+              right: Math.max(240, Math.min(580, prev.right + dx)),
+            }))
+          }
+          onReset={() =>
+            setPaneWidths((prev) => ({ ...prev, right: DEFAULT_PANE_WIDTHS.right }))
+          }
+        />
+
         <InspectorPane
+          width={paneWidths.right}
           rootDriveLabel={rootDriveLabel}
           selectedFiles={selectedFiles}
           folders={folders}
@@ -1262,6 +1321,7 @@ export default function App() {
         onClose={() => setTagManagerOpen(false)}
         onCreateTag={(name, fav) => handleCreateTag(name, fav, false)}
         onRenameTag={handleRenameTag}
+        onChangeTagColor={handleChangeTagColor}
         onToggleFavorite={handleToggleFavoriteTag}
         onDeleteTag={handleDeleteTag}
       />

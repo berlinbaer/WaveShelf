@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { TagItem } from '../types/library';
+import { getTagBubbleColor } from '../utils/tagColors';
 
 interface TagManagerModalProps {
   open: boolean;
@@ -21,6 +22,7 @@ interface TagManagerModalProps {
   onClose: () => void;
   onCreateTag: (name: string, favorite: boolean) => void;
   onRenameTag: (id: string, name: string) => void;
+  onChangeTagColor: (id: string, color: string) => void;
   onToggleFavorite: (id: string) => void;
   onDeleteTag: (id: string) => void;
 }
@@ -32,6 +34,7 @@ export function TagManagerModal({
   onClose,
   onCreateTag,
   onRenameTag,
+  onChangeTagColor,
   onToggleFavorite,
   onDeleteTag,
 }: TagManagerModalProps) {
@@ -133,6 +136,15 @@ export function TagManagerModal({
                   <Star className={`w-4 h-4 ${tag.favorite ? 'fill-current' : ''}`} />
                 </button>
 
+                <input
+                  type="color"
+                  aria-label={`Color for ${tag.name}`}
+                  title="Pick tag bubble color"
+                  value={getTagBubbleColor(tag)}
+                  onChange={(e) => onChangeTagColor(tag.id, e.target.value)}
+                  className="w-6 h-6 rounded-full cursor-pointer border border-[#CBD5E1] dark:border-[#334155] bg-transparent p-0 shrink-0"
+                />
+
                 {editingId === tag.id ? (
                   <form
                     onSubmit={(e) => {
@@ -156,9 +168,14 @@ export function TagManagerModal({
                     />
                   </form>
                 ) : (
-                  <span className="flex-1 min-w-0 truncate text-[13px] font-medium text-[#14171F] dark:text-[#E6E9EF]">
-                    {tag.name}
-                  </span>
+                  <div className="flex-1 min-w-0 flex items-center">
+                    <span
+                      className="inline-block max-w-full truncate rounded-full px-3 py-0.5 text-[12.5px] font-medium text-black leading-tight"
+                      style={{ backgroundColor: getTagBubbleColor(tag) }}
+                    >
+                      {tag.name}
+                    </span>
+                  </div>
                 )}
 
                 <span className="text-[12px] font-mono tabular-nums text-[#64748B] dark:text-[#8E99AB] w-16 text-right">

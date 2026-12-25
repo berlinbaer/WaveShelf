@@ -59,6 +59,45 @@ export function saveThemePreference(theme: 'light' | 'dark'): void {
   }
 }
 
+const LAYOUT_KEY = 'waveshelf_layout_v1';
+
+export interface PaneWidths {
+  left: number;
+  right: number;
+}
+
+export const DEFAULT_PANE_WIDTHS: PaneWidths = {
+  left: 268,
+  right: 328,
+};
+
+export function loadPaneWidths(): PaneWidths {
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_KEY);
+    if (!raw) return DEFAULT_PANE_WIDTHS;
+    const parsed = JSON.parse(raw) as Partial<PaneWidths>;
+    const left =
+      typeof parsed.left === 'number' && Number.isFinite(parsed.left)
+        ? Math.max(180, Math.min(640, Math.round(parsed.left)))
+        : DEFAULT_PANE_WIDTHS.left;
+    const right =
+      typeof parsed.right === 'number' && Number.isFinite(parsed.right)
+        ? Math.max(240, Math.min(580, Math.round(parsed.right)))
+        : DEFAULT_PANE_WIDTHS.right;
+    return { left, right };
+  } catch {
+    return DEFAULT_PANE_WIDTHS;
+  }
+}
+
+export function savePaneWidths(widths: PaneWidths): void {
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(widths));
+  } catch {
+    // ignore
+  }
+}
+
 export function triggerDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

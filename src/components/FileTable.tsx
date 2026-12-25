@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { FolderNode, SortDirection, SortField, SoundFile, TagItem } from '../types/library';
 import { formatBytes, formatDuration, formatSampleRate } from '../utils/audioParser';
+import { getTagBubbleColor } from '../utils/tagColors';
 
 interface FileTableProps {
   files: SoundFile[];
@@ -291,29 +292,23 @@ export function FileTable({
                   {folder?.name ?? 'Root'}
                 </td>
 
-                {/* Clean unboxed metadata separated by typographic middots */}
-                <td className="px-3 py-1 text-[12.5px] max-w-[220px]">
+                {/* Tag bubbles with unique tag color and black text */}
+                <td className="px-3 py-1 text-[12px] max-w-[300px]">
                   {orderedTags.length === 0 ? (
                     <span className="text-[#94A3B8] dark:text-[#64748B]">Untagged</span>
                   ) : (
-                    <div className="truncate text-[#475569] dark:text-[#AEB9C8]" title={orderedTags.map((t) => t.name).join(', ')}>
-                      {orderedTags.map((tag, idx) => (
-                        <React.Fragment key={tag.id}>
-                          {idx > 0 && (
-                            <span className="mx-1.5 text-[#CBD5E1] dark:text-[#475569]" aria-hidden="true">
-                              ·
-                            </span>
-                          )}
-                          <span
-                            className={
-                              tag.favorite
-                                ? 'font-medium text-[#0058A6] dark:text-[#7CD0FF]'
-                                : ''
-                            }
-                          >
-                            {tag.name}
-                          </span>
-                        </React.Fragment>
+                    <div
+                      className="flex flex-wrap items-center gap-1 py-0.5"
+                      title={orderedTags.map((t) => t.name).join(', ')}
+                    >
+                      {orderedTags.map((tag) => (
+                        <span
+                          key={tag.id}
+                          className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11.5px] font-medium text-black leading-tight whitespace-nowrap"
+                          style={{ backgroundColor: getTagBubbleColor(tag) }}
+                        >
+                          {tag.name}
+                        </span>
                       ))}
                     </div>
                   )}

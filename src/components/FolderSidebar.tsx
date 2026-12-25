@@ -16,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { FolderNode, SmartView, TagFilterMode, TagItem } from '../types/library';
+import { getTagBubbleColor } from '../utils/tagColors';
 
 interface FolderSidebarProps {
+  width?: number;
   rootDriveLabel: string;
   folders: FolderNode[];
   tags: TagItem[];
@@ -51,6 +53,7 @@ interface FolderSidebarProps {
 }
 
 export function FolderSidebar({
+  width = 268,
   rootDriveLabel,
   folders,
   tags,
@@ -567,7 +570,16 @@ export function FolderSidebar({
                     >
                       <Star className="w-3.5 h-3.5 fill-current" />
                     </button>
-                    <span className="flex-1 min-w-0 truncate text-[13px]">{tag.name}</span>
+                    <span className="flex-1 min-w-0 flex items-center">
+                      <span
+                        className={`inline-block max-w-full truncate rounded-full px-2.5 py-0.5 text-[12px] font-medium text-black leading-tight ${
+                          active ? 'ring-2 ring-[#0067C0] dark:ring-[#4CC2FF] ring-offset-1 ring-offset-[#E3EEF8] dark:ring-offset-[#1D3247]' : ''
+                        }`}
+                        style={{ backgroundColor: getTagBubbleColor(tag) }}
+                      >
+                        {tag.name}
+                      </span>
+                    </span>
                     {idx < 9 && (
                       <span
                         title={`Press ${idx + 1} to toggle this tag on selected file`}
@@ -633,7 +645,16 @@ export function FolderSidebar({
                     >
                       <Star className="w-3.5 h-3.5" />
                     </button>
-                    <span className="flex-1 min-w-0 truncate text-[12.5px]">{tag.name}</span>
+                    <span className="flex-1 min-w-0 flex items-center">
+                      <span
+                        className={`inline-block max-w-full truncate rounded-full px-2.5 py-0.5 text-[11.5px] font-medium text-black leading-tight ${
+                          active ? 'ring-2 ring-[#0067C0] dark:ring-[#4CC2FF] ring-offset-1 ring-offset-[#E3EEF8] dark:ring-offset-[#1D3247]' : ''
+                        }`}
+                        style={{ backgroundColor: getTagBubbleColor(tag) }}
+                      >
+                        {tag.name}
+                      </span>
+                    </span>
                     <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-[#8E99AB]">
                       {count}
                     </span>
@@ -649,8 +670,13 @@ export function FolderSidebar({
 
   return (
     <>
-      {/* Desktop persistent pane */}
-      <div className="hidden lg:block w-[256px] shrink-0 h-full">{sidebarContent}</div>
+      {/* Desktop persistent resizable pane */}
+      <div
+        className="hidden lg:block shrink-0 h-full overflow-hidden"
+        style={{ width: `${width}px` }}
+      >
+        {sidebarContent}
+      </div>
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (

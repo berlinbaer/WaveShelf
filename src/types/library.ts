@@ -34,6 +34,7 @@ export interface TagItem {
   id: string;
   name: string;
   favorite: boolean;
+  color: string;
   usageCount?: number;
   createdAt: number;
 }

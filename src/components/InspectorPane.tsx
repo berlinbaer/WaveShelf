@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   Folder,
   Pause,
   Play,
@@ -14,9 +15,11 @@ import {
   formatSampleRate,
   getFolderPathString,
 } from '../utils/audioParser';
+import { getTagBubbleColor } from '../utils/tagColors';
 import { WaveformCanvas } from './WaveformCanvas';
 
 interface InspectorPaneProps {
+  width?: number;
   rootDriveLabel: string;
   selectedFiles: SoundFile[];
   folders: FolderNode[];
@@ -40,6 +43,7 @@ interface InspectorPaneProps {
 }
 
 export function InspectorPane({
+  width = 328,
   rootDriveLabel,
   selectedFiles,
   folders,
@@ -105,7 +109,10 @@ export function InspectorPane({
 
   if (selectedFiles.length === 0) {
     return (
-      <aside className="hidden xl:flex w-[320px] shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] p-6 justify-center items-center text-center">
+      <aside
+        style={{ width: `${width}px` }}
+        className="hidden lg:flex shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] p-6 justify-center items-center text-center"
+      >
         <p className="font-display text-[14px] font-medium text-[#334155] dark:text-[#CBD5E1]">
           No file selected
         </p>
@@ -136,7 +143,8 @@ export function InspectorPane({
   return (
     <aside
       aria-label="Sound tag inspector"
-      className="hidden lg:flex w-[312px] xl:w-[328px] shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] h-full overflow-hidden"
+      style={{ width: `${width}px` }}
+      className="hidden lg:flex shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] h-full overflow-hidden"
     >
       {/* Header */}
       <div className="px-4 py-3 border-b border-[#DCE1E8] dark:border-[#242B37] flex items-start justify-between gap-2">
@@ -220,34 +228,41 @@ export function InspectorPane({
             <div className="flex flex-wrap gap-1.5">
               {favoriteTags.map((tag, idx) => {
                 const state = getTagAssignmentState(tag.id);
+                const color = getTagBubbleColor(tag);
+                const isActive = state === 'all';
+                const isPartial = state === 'some';
                 return (
                   <button
                     key={tag.id}
                     type="button"
                     onClick={() => onToggleTagOnSelected(tag.id)}
                     title={
-                      state === 'all'
+                      isActive
                         ? `Remove "${tag.name}"`
-                        : state === 'some'
+                        : isPartial
                           ? `Apply "${tag.name}" to all selected`
                           : `Add "${tag.name}"`
                     }
-                    className={`h-7 px-2.5 rounded text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap border ${
-                      state === 'all'
-                        ? 'bg-[#0067C0] dark:bg-[#4CC2FF] border-[#0067C0] dark:border-[#4CC2FF] text-white dark:text-[#0B121E] font-medium'
-                        : state === 'some'
-                          ? 'bg-[#E3EEF8] dark:bg-[#1D3247] border-[#0067C0]/60 dark:border-[#4CC2FF]/60 text-[#004A8C] dark:text-[#7CD0FF]'
-                          : 'bg-white dark:bg-[#171C26] border-[#CBD5E1] dark:border-[#2C3544] text-[#2C333F] dark:text-[#CBD5E1] hover:border-[#0067C0] dark:hover:border-[#4CC2FF]'
+                    style={{
+                      backgroundColor: isActive ? color : 'transparent',
+                      borderColor: color,
+                      borderWidth: '2px',
+                      borderStyle: isPartial ? 'dashed' : 'solid',
+                    }}
+                    className={`h-7 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'text-black'
+                        : 'text-[#14171F] dark:text-white hover:opacity-85'
                     }`}
                   >
-                    {idx < 9 && (
-                      <span
-                        className={`text-[10px] font-mono tabular-nums ${
-                          state === 'all' ? 'opacity-80' : 'text-[#94A3B8]'
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
+                    {isActive ? (
+                      <Check className="w-3 h-3 stroke-[2.75] shrink-0" />
+                    ) : (
+                      idx < 9 && (
+                        <span className="text-[10px] font-mono tabular-nums text-[#475569] dark:text-white/75">
+                          {idx + 1}
+                        </span>
+                      )
                     )}
                     <span>{tag.name}</span>
                   </button>
@@ -307,33 +322,47 @@ export function InspectorPane({
               className="w-28 h-6 px-2 text-[11.5px] rounded border border-[#DCE1E8] dark:border-[#242B37] bg-white dark:bg-[#0F131A] text-[#14171F] dark:text-[#E6E9EF] outline-none focus:border-[#0067C0]"
             />
           </div>
-          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+          <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1 py-0.5">
             {otherTags.map((tag) => {
               const state = getTagAssignmentState(tag.id);
+              const color = getTagBubbleColor(tag);
+              const isActive = state === 'all';
+              const isPartial = state === 'some';
               return (
                 <div
                   key={tag.id}
-                  className={`inline-flex items-center rounded border text-[12px] transition-colors ${
-                    state === 'all'
-                      ? 'bg-[#E3EEF8] dark:bg-[#1D3247] border-[#0067C0] dark:border-[#4CC2FF] text-[#004A8C] dark:text-[#7CD0FF] font-medium'
-                      : state === 'some'
-                        ? 'bg-[#F1F5F9] dark:bg-[#1E242E] border-[#94A3B8] text-[#334155] dark:text-[#CBD5E1]'
-                        : 'bg-white dark:bg-[#171C26] border-[#DCE1E8] dark:border-[#2C3544] text-[#475569] dark:text-[#AEB9C8]'
+                  style={{
+                    backgroundColor: isActive ? color : 'transparent',
+                    borderColor: color,
+                    borderWidth: '2px',
+                    borderStyle: isPartial ? 'dashed' : 'solid',
+                  }}
+                  className={`inline-flex items-center rounded-full text-[12px] font-medium transition-all ${
+                    isActive
+                      ? 'text-black'
+                      : 'text-[#14171F] dark:text-white hover:opacity-85'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => onToggleTagOnSelected(tag.id)}
-                    className="h-6 pl-2 pr-1.5 whitespace-nowrap"
+                    className={`h-6 pl-2.5 pr-1 inline-flex items-center gap-1 whitespace-nowrap ${
+                      isActive ? 'text-black' : 'text-[#14171F] dark:text-white'
+                    }`}
                   >
-                    {tag.name}
+                    {isActive && <Check className="w-3 h-3 stroke-[2.75] shrink-0" />}
+                    <span>{tag.name}</span>
                   </button>
                   <button
                     type="button"
                     aria-label={`Favorite tag ${tag.name}`}
                     title="Pin to Favorite tags"
                     onClick={() => onToggleFavoriteTag(tag.id)}
-                    className="h-6 pr-1.5 text-[#94A3B8] hover:text-[#C68A1E] dark:hover:text-[#F0B442]"
+                    className={`h-6 pr-2 ${
+                      isActive
+                        ? 'text-black/55 hover:text-black'
+                        : 'text-[#64748B] dark:text-white/65 hover:text-[#14171F] dark:hover:text-white'
+                    }`}
                   >
                     <Star className="w-3 h-3" />
                   </button>
