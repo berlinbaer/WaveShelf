@@ -5,6 +5,7 @@ import {
   Pause,
   Play,
   Plus,
+  Save,
   Star,
   X,
 } from 'lucide-react';
@@ -40,6 +41,9 @@ interface InspectorPaneProps {
   onSetRatingForSelected: (rating: number) => void;
   onToggleStarForSelected: () => void;
   onClearSelection: () => void;
+  writableSelectedCount: number;
+  isWritingTags: boolean;
+  onWriteTagsToFiles: () => void;
 }
 
 export function InspectorPane({
@@ -64,6 +68,9 @@ export function InspectorPane({
   onSetRatingForSelected,
   onToggleStarForSelected,
   onClearSelection,
+  writableSelectedCount,
+  isWritingTags,
+  onWriteTagsToFiles,
 }: InspectorPaneProps) {
   const [newTagName, setNewTagName] = useState('');
   const [pinNewTag, setPinNewTag] = useState(true);
@@ -503,6 +510,30 @@ export function InspectorPane({
             </>
           )}
         </div>
+      </div>
+
+      {/* Direct Edge file-write footer */}
+      <div className="shrink-0 px-4 py-3 border-t border-[#DCE1E8] dark:border-[#242B37] bg-[#F5F7FA] dark:bg-[#11151C] space-y-1.5">
+        <button
+          type="button"
+          onClick={onWriteTagsToFiles}
+          disabled={isWritingTags || writableSelectedCount === 0}
+          className="w-full h-9 px-3 rounded bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-[#0B121E] text-[12.5px] font-medium inline-flex items-center justify-center gap-2 hover:bg-[#0058A6] dark:hover:bg-[#6AD0FF] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+        >
+          <Save className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {isWritingTags
+              ? 'Writing tags...'
+              : isBatch
+                ? `Write tags to files (${writableSelectedCount})`
+                : 'Write tags to file'}
+          </span>
+        </button>
+        <p className="text-[11px] text-[#64748B] dark:text-[#8E99AB] text-center leading-snug">
+          {writableSelectedCount > 0
+            ? 'Updates MP3 (ID3v2.3) & WAV (INFO) directly on disk'
+            : 'Open an MP3/WAV folder in Edge to write tags directly'}
+        </p>
       </div>
     </aside>
   );

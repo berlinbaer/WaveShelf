@@ -42,6 +42,11 @@ import {
   getTagBubbleColor,
   pickUniqueTagColor,
 } from './utils/tagColors';
+import {
+  canWriteFormat,
+  writeMp3Tags,
+  writeWavTags,
+} from './utils/audioTagWriter';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { FolderSidebar } from './components/FolderSidebar';
 import { Toolbar } from './components/Toolbar';
@@ -52,6 +57,11 @@ import { ExportModal, ShortcutsModal, TagManagerModal } from './components/Modal
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ResizeHandle } from './components/ResizeHandle';
 
+interface FileSystemWritableLike {
+  write: (data: BufferSource | Blob | string) => Promise<void>;
+  close: () => Promise<void>;
+}
+
 interface FileSystemHandleLike {
   kind: 'file' | 'directory';
   name: string;
@@ -60,6 +70,9 @@ interface FileSystemHandleLike {
 interface FileSystemFileHandleLike extends FileSystemHandleLike {
   kind: 'file';
   getFile: () => Promise<File>;
+  createWritable?: () => Promise<FileSystemWritableLike>;
+  queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
 
 interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
@@ -123,6 +136,9 @@ export default function App() {
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastClickedIdRef = useRef<string | null>(null);
+  const fileHandleMapRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
+  const [handleVersion, setHandleVersion] = useState(0);
+  const [isWritingTags, setIsWritingTags] = useState(false);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'neutral', undoAction?: () => void) => {
@@ -591,7 +607,11 @@ export default function App() {
   // Audio buffers and waveforms are decoded lazily when played so large folders open instantly.
   const importAudioEntries = useCallback(
     async (
-      entries: Array<{ file: File; pathSegments: string[] }>,
+      entries: Array<{
+        file: File;
+        pathSegments: string[];
+        handle?: FileSystemFileHandleLike;
+      }>,
       customRootLabel?: string
     ) => {
       const audioEntries = entries.filter((e) => isAudioFileName(e.file.name));
@@ -622,6 +642,7 @@ export default function App() {
 
         let relinkedCount = 0;
         let firstTouchedId: string | null = null;
+        let handlesUpdated = false;
 
         for (let i = 0; i < audioEntries.length; i++) {
           const entry = audioEntries[i];
@@ -631,8 +652,11 @@ export default function App() {
             existingByNameSize.get(`${entry.file.name.toLowerCase()}::${entry.file.size}`);
 
           if (matched) {
-            // Re-attach the live File handle to the existing tagged record without duplicating
             player.registerLocalFile(matched.id, entry.file);
+            if (entry.handle) {
+              fileHandleMapRef.current.set(matched.id, entry.handle);
+              handlesUpdated = true;
+            }
             relinkedCount++;
             if (!firstTouchedId) firstTouchedId = matched.id;
             continue;
@@ -648,6 +672,10 @@ export default function App() {
           const id = makeId('local');
           const ext = detectAudioFormat(entry.file.name);
           player.registerLocalFile(id, entry.file);
+          if (entry.handle) {
+            fileHandleMapRef.current.set(id, entry.handle);
+            handlesUpdated = true;
+          }
 
           let duration = 0;
           let sampleRate = 0;
@@ -687,6 +715,10 @@ export default function App() {
             peaks: placeholderPeaks,
             source: 'local',
           });
+        }
+
+        if (handlesUpdated) {
+          setHandleVersion((v) => v + 1);
         }
 
         if (newFiles.length > 0) {
@@ -733,16 +765,29 @@ export default function App() {
 
     if (typeof picker === 'function') {
       try {
-        const dirHandle = await picker({ mode: 'read' });
-        const collected: Array<{ file: File; pathSegments: string[] }> = [];
+        // Request readwrite permission in Edge/Chrome so tags can be written directly to MP3/WAV files
+        let dirHandle: FileSystemDirectoryHandleLike;
+        try {
+          dirHandle = await picker({ mode: 'readwrite' });
+        } catch (permErr) {
+          if ((permErr as DOMException)?.name === 'AbortError') return;
+          dirHandle = await picker({ mode: 'read' });
+        }
+
+        const collected: Array<{
+          file: File;
+          pathSegments: string[];
+          handle: FileSystemFileHandleLike;
+        }> = [];
 
         const walk = async (handle: FileSystemDirectoryHandleLike, rel: string[]) => {
           for await (const entry of handle.values()) {
             if (entry.kind === 'directory') {
               await walk(entry as FileSystemDirectoryHandleLike, [...rel, entry.name]);
             } else if (entry.kind === 'file' && isAudioFileName(entry.name)) {
-              const file = await (entry as FileSystemFileHandleLike).getFile();
-              collected.push({ file, pathSegments: rel });
+              const fh = entry as FileSystemFileHandleLike;
+              const file = await fh.getFile();
+              collected.push({ file, pathSegments: rel, handle: fh });
             }
           }
         };
@@ -758,6 +803,111 @@ export default function App() {
 
     dirInputRef.current?.click();
   }, [importAudioEntries]);
+
+  const handleWriteTagsToSelected = useCallback(async () => {
+    if (selectedFiles.length === 0) return;
+
+    const candidates = selectedFiles.filter(
+      (f) => f.source === 'local' && canWriteFormat(f.extension) && fileHandleMapRef.current.has(f.id)
+    );
+
+    if (candidates.length === 0) {
+      showToast(
+        'Open an MP3 or WAV folder in Microsoft Edge to write tags directly into files.',
+        'warning'
+      );
+      return;
+    }
+
+    setIsWritingTags(true);
+    let written = 0;
+    let failed = 0;
+    const skipped = selectedFiles.length - candidates.length;
+
+    try {
+      const updatedSizes = new Map<string, number>();
+
+      for (const file of candidates) {
+        const handle = fileHandleMapRef.current.get(file.id);
+        if (!handle || typeof handle.createWritable !== 'function') {
+          failed++;
+          continue;
+        }
+
+        try {
+          if (typeof handle.queryPermission === 'function') {
+            const state = await handle.queryPermission({ mode: 'readwrite' });
+            if (state !== 'granted' && typeof handle.requestPermission === 'function') {
+              const requested = await handle.requestPermission({ mode: 'readwrite' });
+              if (requested !== 'granted') {
+                failed++;
+                continue;
+              }
+            }
+          }
+
+          const currentFile = await handle.getFile();
+          const buffer = await currentFile.arrayBuffer();
+          const assignedTags = file.tagIds
+            .map((id) => tagsById.get(id))
+            .filter((t): t is TagItem => Boolean(t));
+          const orderedTags = [...assignedTags].sort(
+            (a, b) => Number(b.favorite) - Number(a.favorite)
+          );
+
+          const payload = {
+            title: file.name.replace(/\.[^.]+$/, ''),
+            tags: orderedTags.map((t) => t.name),
+            genre: orderedTags[0]?.name || '',
+            comments: file.notes,
+            rating: file.rating,
+            bpm: file.bpm,
+            musicalKey: file.musicalKey,
+          };
+
+          const updatedBuffer =
+            file.extension === 'WAV'
+              ? writeWavTags(buffer, payload)
+              : writeMp3Tags(buffer, payload);
+
+          const writable = await handle.createWritable();
+          await writable.write(updatedBuffer);
+          await writable.close();
+
+          const freshFile = await handle.getFile();
+          player.registerLocalFile(file.id, freshFile);
+          updatedSizes.set(file.id, freshFile.size);
+          written++;
+        } catch {
+          failed++;
+        }
+      }
+
+      if (updatedSizes.size > 0) {
+        setFiles((prev) =>
+          prev.map((f) =>
+            updatedSizes.has(f.id)
+              ? { ...f, sizeBytes: updatedSizes.get(f.id)!, lastModified: Date.now() }
+              : f
+          )
+        );
+      }
+
+      if (written > 0) {
+        const extra: string[] = [];
+        if (skipped > 0) extra.push(`${skipped} skipped`);
+        if (failed > 0) extra.push(`${failed} failed`);
+        showToast(
+          `Wrote tags to ${written} file${written === 1 ? '' : 's'} on disk${extra.length ? ` (${extra.join(', ')})` : ''}`,
+          failed > 0 ? 'warning' : 'success'
+        );
+      } else {
+        showToast('Could not write tags to the selected file(s). Check write permission.', 'warning');
+      }
+    } finally {
+      setIsWritingTags(false);
+    }
+  }, [player, selectedFiles, showToast, tagsById]);
 
   // Row selection (single, Ctrl, Shift range)
   const handleRowSelect = useCallback(
@@ -1271,6 +1421,19 @@ export default function App() {
             );
           }}
           onClearSelection={() => setSelectedIds([])}
+          writableSelectedCount={
+            // handleVersion ensures memoization updates when writable handles are attached
+            handleVersion >= 0
+              ? selectedFiles.filter(
+                  (f) =>
+                    f.source === 'local' &&
+                    canWriteFormat(f.extension) &&
+                    typeof fileHandleMapRef.current.get(f.id)?.createWritable === 'function'
+                ).length
+              : 0
+          }
+          isWritingTags={isWritingTags}
+          onWriteTagsToFiles={() => void handleWriteTagsToSelected()}
         />
       </div>
 
