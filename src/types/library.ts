@@ -28,6 +28,7 @@ export interface FolderNode {
   parentId: string | null;
   windowsDrivePath: string;
   createdAt: number;
+  source?: 'sample' | 'local';
 }
 
 export interface TagItem {

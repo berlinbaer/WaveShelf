@@ -98,6 +98,28 @@ export function savePaneWidths(widths: PaneWidths): void {
   }
 }
 
+const DIRTY_KEY = 'waveshelf_dirty_v1';
+
+export function loadDirtyFileIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(DIRTY_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveDirtyFileIds(ids: Set<string>): void {
+  try {
+    window.localStorage.setItem(DIRTY_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // ignore
+  }
+}
+
 export function triggerDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  CheckCheck,
   Folder,
   Pause,
   Play,
@@ -45,6 +46,9 @@ interface InspectorPaneProps {
   writableSelectedCount: number;
   isWritingTags: boolean;
   onWriteTagsToFiles: () => void;
+  dirtyTotalCount: number;
+  dirtyReadyCount: number;
+  onWriteAllChangedFiles: () => void;
   canSkipTrack: boolean;
   onNextTrack: () => void;
 }
@@ -74,6 +78,9 @@ export function InspectorPane({
   writableSelectedCount,
   isWritingTags,
   onWriteTagsToFiles,
+  dirtyTotalCount,
+  dirtyReadyCount,
+  onWriteAllChangedFiles,
   canSkipTrack,
   onNextTrack,
 }: InspectorPaneProps) {
@@ -123,14 +130,46 @@ export function InspectorPane({
     return (
       <aside
         style={{ width: `${width}px` }}
-        className="hidden lg:flex shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] p-6 justify-center items-center text-center"
+        className="hidden lg:flex shrink-0 flex-col bg-[#F9FAFB] dark:bg-[#13171F] border-l border-[#DCE1E8] dark:border-[#242B37] h-full overflow-hidden"
       >
-        <p className="font-display text-[14px] font-medium text-[#334155] dark:text-[#CBD5E1]">
-          No file selected
-        </p>
-        <p className="text-[12.5px] text-[#64748B] dark:text-[#8E99AB] mt-1.5 leading-relaxed">
-          Select one or more sound files to preview waveforms and apply favorite tags. Press 1–9 to toggle pinned tags quickly.
-        </p>
+        <div className="flex-1 p-6 flex flex-col justify-center items-center text-center">
+          <p className="font-display text-[14px] font-medium text-[#334155] dark:text-[#CBD5E1]">
+            No file selected
+          </p>
+          <p className="text-[12.5px] text-[#64748B] dark:text-[#8E99AB] mt-1.5 leading-relaxed">
+            Select one or more sound files to preview waveforms and apply favorite tags. Press 1–9 to toggle pinned tags quickly.
+          </p>
+        </div>
+        {dirtyTotalCount > 0 && (
+          <div className="shrink-0 px-4 py-3 border-t border-[#DCE1E8] dark:border-[#242B37] bg-[#F5F7FA] dark:bg-[#11151C] space-y-2">
+            <button
+              type="button"
+              onClick={onWriteAllChangedFiles}
+              disabled={isWritingTags || dirtyReadyCount === 0}
+              className={`w-full h-9 px-3 rounded border text-[12.5px] font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                dirtyReadyCount > 0
+                  ? 'border-[#C68A1E] dark:border-[#F0B442] bg-[#FDF6E7] dark:bg-[#2F2513] text-[#8F5E0C] dark:text-[#F6C868] hover:bg-[#F9EBC9] dark:hover:bg-[#3A2E17]'
+                  : 'border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#5B6574] dark:text-[#8E99AB]'
+              }`}
+            >
+              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isWritingTags
+                  ? 'Updating files...'
+                  : dirtyReadyCount < dirtyTotalCount && dirtyReadyCount > 0
+                    ? `Update changed tags (${dirtyReadyCount} of ${dirtyTotalCount})`
+                    : `Update changed tags (${dirtyTotalCount} ${dirtyTotalCount === 1 ? 'file' : 'files'})`}
+              </span>
+            </button>
+            <p className="text-[11px] text-[#64748B] dark:text-[#8E99AB] text-center leading-snug">
+              {dirtyReadyCount === 0
+                ? 'Relink folder in Edge to write uncommitted changes'
+                : dirtyReadyCount < dirtyTotalCount
+                  ? `Relink folder in Edge for remaining ${dirtyTotalCount - dirtyReadyCount}`
+                  : 'Writes all uncommitted changes directly to disk'}
+            </p>
+          </div>
+        )}
       </aside>
     );
   }
@@ -530,7 +569,7 @@ export function InspectorPane({
       </div>
 
       {/* Direct Edge file-write footer */}
-      <div className="shrink-0 px-4 py-3 border-t border-[#DCE1E8] dark:border-[#242B37] bg-[#F5F7FA] dark:bg-[#11151C] space-y-1.5">
+      <div className="shrink-0 px-4 py-3 border-t border-[#DCE1E8] dark:border-[#242B37] bg-[#F5F7FA] dark:bg-[#11151C] space-y-2">
         <button
           type="button"
           onClick={onWriteTagsToFiles}
@@ -546,10 +585,37 @@ export function InspectorPane({
                 : 'Write tags to file'}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={onWriteAllChangedFiles}
+          disabled={isWritingTags || dirtyReadyCount === 0}
+          className={`w-full h-9 px-3 rounded border text-[12.5px] font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+            dirtyReadyCount > 0
+              ? 'border-[#C68A1E] dark:border-[#F0B442] bg-[#FDF6E7] dark:bg-[#2F2513] text-[#8F5E0C] dark:text-[#F6C868] hover:bg-[#F9EBC9] dark:hover:bg-[#3A2E17]'
+              : 'border-[#CBD5E1] dark:border-[#2C3544] bg-white dark:bg-[#0F131A] text-[#5B6574] dark:text-[#8E99AB]'
+          }`}
+        >
+          <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {isWritingTags
+              ? 'Updating files...'
+              : dirtyTotalCount === 0
+                ? 'No uncommitted changes'
+                : dirtyReadyCount < dirtyTotalCount && dirtyReadyCount > 0
+                  ? `Update changed tags (${dirtyReadyCount} of ${dirtyTotalCount})`
+                  : `Update changed tags (${dirtyTotalCount} ${dirtyTotalCount === 1 ? 'file' : 'files'})`}
+          </span>
+        </button>
+
         <p className="text-[11px] text-[#64748B] dark:text-[#8E99AB] text-center leading-snug">
-          {writableSelectedCount > 0
-            ? 'Updates MP3 (ID3v2.3) & WAV (INFO) directly on disk'
-            : 'Open an MP3/WAV folder in Edge to write tags directly'}
+          {dirtyTotalCount > 0 && dirtyReadyCount === 0
+            ? 'Relink folder in Edge to write uncommitted changes'
+            : dirtyTotalCount > 0 && dirtyReadyCount < dirtyTotalCount
+              ? `Relink folder in Edge for remaining ${dirtyTotalCount - dirtyReadyCount} changed file${dirtyTotalCount - dirtyReadyCount === 1 ? '' : 's'}`
+              : writableSelectedCount > 0 || dirtyReadyCount > 0
+                ? 'Updates MP3 (ID3v2.3) & WAV (INFO) directly on disk'
+                : 'Open an MP3/WAV folder in Edge to write tags directly'}
         </p>
       </div>
     </aside>

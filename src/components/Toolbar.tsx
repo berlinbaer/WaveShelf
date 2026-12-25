@@ -124,10 +124,11 @@ export function Toolbar({
           <button
             type="button"
             onClick={onOpenFolder}
+            title="Add a folder and its subfolder tree from your drive"
             className="h-8 px-3 rounded bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-[#0B121E] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-[#0058A6] dark:hover:bg-[#6AD0FF] transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span>Open folder</span>
+            <span>Add folder</span>
           </button>
 
           <button

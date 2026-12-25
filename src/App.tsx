@@ -30,9 +30,11 @@ import {
   exportLibraryCsv,
   exportLibraryJson,
   exportWindowsPowerShellScript,
+  loadDirtyFileIds,
   loadLibraryState,
   loadPaneWidths,
   loadThemePreference,
+  saveDirtyFileIds,
   saveLibraryState,
   savePaneWidths,
   saveThemePreference,
@@ -80,6 +82,24 @@ interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
   values: () => AsyncIterable<FileSystemHandleLike>;
 }
 
+const SKIP_DIR_NAMES = new Set([
+  '.git',
+  'node_modules',
+  '$recycle.bin',
+  'system volume information',
+  '__macosx',
+]);
+
+interface WebkitEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (cb: (f: File) => void, err?: (e: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (cb: (entries: WebkitEntryLike[]) => void, err?: (e: unknown) => void) => void;
+  };
+}
+
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -108,6 +128,7 @@ export default function App() {
   const [activeSmartView, setActiveSmartView] = useState<SmartView | null>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [includeSubfolders, setIncludeSubfolders] = useState(true);
+  const [expandRequest, setExpandRequest] = useState<{ ids: string[]; nonce: number } | null>(null);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>('OR');
   const [searchQuery, setSearchQuery] = useState('');
@@ -140,6 +161,7 @@ export default function App() {
   const fileHandleMapRef = useRef<Map<string, FileSystemFileHandleLike>>(new Map());
   const [handleVersion, setHandleVersion] = useState(0);
   const [isWritingTags, setIsWritingTags] = useState(false);
+  const [dirtyFileIds, setDirtyFileIds] = useState<Set<string>>(() => loadDirtyFileIds());
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'neutral', undoAction?: () => void) => {
@@ -216,6 +238,31 @@ export default function App() {
   useEffect(() => {
     savePaneWidths(paneWidths);
   }, [paneWidths]);
+
+  // Auto-persist uncommitted change IDs across refreshes
+  useEffect(() => {
+    saveDirtyFileIds(dirtyFileIds);
+  }, [dirtyFileIds]);
+
+  const markFilesDirty = useCallback((ids: string[], sourceFiles: SoundFile[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const eligible = sourceFiles
+      .filter((f) => idSet.has(f.id) && f.source === 'local' && canWriteFormat(f.extension))
+      .map((f) => f.id);
+    if (eligible.length === 0) return;
+    setDirtyFileIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of eligible) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
   // Fast lookup maps
   const foldersById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
@@ -393,35 +440,48 @@ export default function App() {
 
   // Folder CRUD
   const ensureFolderPath = useCallback(
-    (segments: string[], existing: FolderNode[], baseParentId: string | null = null) => {
+    (
+      segments: string[],
+      existing: FolderNode[],
+      baseParentId: string | null = null,
+      source: 'sample' | 'local' = 'local'
+    ) => {
       const next = [...existing];
+      const touchedIds: string[] = [];
       let parentId = baseParentId;
       for (const rawName of segments) {
         const name = rawName.trim();
         if (!name) continue;
-        const found = next.find(
+        const foundIdx = next.findIndex(
           (f) => f.parentId === parentId && f.name.toLowerCase() === name.toLowerCase()
         );
-        if (found) {
+        if (foundIdx !== -1) {
+          const found = next[foundIdx];
+          if (source === 'local' && found.source !== 'local') {
+            next[foundIdx] = { ...found, source: 'local' };
+          }
           parentId = found.id;
+          touchedIds.push(found.id);
         } else {
           const id = makeId('f');
           const parentPath = parentId
-            ? next.find((f) => f.id === parentId)?.windowsDrivePath ?? rootDriveLabel
-            : rootDriveLabel;
+            ? next.find((f) => f.id === parentId)?.windowsDrivePath ?? ''
+            : '';
           next.push({
             id,
             name,
             parentId,
-            windowsDrivePath: `${parentPath}\\${name}`,
+            windowsDrivePath: parentPath ? `${parentPath}\\${name}` : name,
             createdAt: Date.now(),
+            source,
           });
           parentId = id;
+          touchedIds.push(id);
         }
       }
-      return { folders: next, leafId: parentId };
+      return { folders: next, leafId: parentId, touchedIds };
     },
-    [rootDriveLabel]
+    []
   );
 
   const handleCreateFolder = useCallback(
@@ -459,32 +519,44 @@ export default function App() {
       const descIds = getDescendantFolderIds(folderId, folders);
       const prevFolders = folders;
       const prevFiles = files;
+      const removedFiles = files.filter((f) => descIds.has(f.folderId));
+      const removedFileIds = new Set(removedFiles.map((f) => f.id));
 
-      const remainingFolders = folders.filter((f) => !descIds.has(f.id));
-      const fallbackFolderId = target.parentId ?? remainingFolders[0]?.id ?? null;
-
-      if (!fallbackFolderId) {
-        showToast('At least one folder must remain in the library.', 'warning');
-        return;
+      setFolders((prev) => prev.filter((f) => !descIds.has(f.id)));
+      if (removedFiles.length > 0) {
+        setFiles((prev) => prev.filter((file) => !descIds.has(file.folderId)));
+        setSelectedIds((prev) => prev.filter((id) => !removedFileIds.has(id)));
+        setDirtyFileIds((prev) => {
+          const next = new Set(prev);
+          let changed = false;
+          for (const id of removedFileIds) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+        if (focusedId && removedFileIds.has(focusedId)) {
+          setFocusedId(null);
+        }
+        if (player.playingId && removedFileIds.has(player.playingId)) {
+          player.stop();
+        }
       }
 
-      setFolders(remainingFolders);
-      setFiles((prev) =>
-        prev.map((file) =>
-          descIds.has(file.folderId) ? { ...file, folderId: fallbackFolderId } : file
-        )
-      );
       if (selectedFolderId && descIds.has(selectedFolderId)) {
         setSelectedFolderId(null);
         setActiveSmartView('all');
       }
 
-      showToast(`Removed folder "${target.name}"`, 'neutral', () => {
+      const fileNote =
+        removedFiles.length > 0
+          ? ` (${removedFiles.length} item${removedFiles.length === 1 ? '' : 's'})`
+          : '';
+      showToast(`Removed "${target.name}"${fileNote} from library`, 'neutral', () => {
         setFolders(prevFolders);
         setFiles(prevFiles);
       });
     },
-    [files, folders, foldersById, selectedFolderId, showToast]
+    [files, focusedId, folders, foldersById, player, selectedFolderId, showToast]
   );
 
   const handleMoveFilesToFolder = useCallback(
@@ -512,11 +584,16 @@ export default function App() {
   );
 
   // Tag CRUD
-  const handleToggleFavoriteTag = useCallback((tagId: string) => {
-    setTags((prev) =>
-      prev.map((t) => (t.id === tagId ? { ...t, favorite: !t.favorite } : t))
-    );
-  }, []);
+  const handleToggleFavoriteTag = useCallback(
+    (tagId: string) => {
+      setTags((prev) =>
+        prev.map((t) => (t.id === tagId ? { ...t, favorite: !t.favorite } : t))
+      );
+      const affected = files.filter((f) => f.tagIds.includes(tagId)).map((f) => f.id);
+      markFilesDirty(affected, files);
+    },
+    [files, markFilesDirty]
+  );
 
   const handleCreateTag = useCallback(
     (name: string, favorite: boolean, applyToSelected = false) => {
@@ -526,9 +603,14 @@ export default function App() {
           setTags((prev) =>
             prev.map((t) => (t.id === existing.id ? { ...t, favorite: true } : t))
           );
+          const affected = files.filter((f) => f.tagIds.includes(existing.id)).map((f) => f.id);
+          markFilesDirty(affected, files);
         }
         if (applyToSelected && selectedIds.length > 0) {
           const idSet = new Set(selectedIds);
+          const addedTo = files
+            .filter((f) => idSet.has(f.id) && !f.tagIds.includes(existing.id))
+            .map((f) => f.id);
           setFiles((prev) =>
             prev.map((f) =>
               idSet.has(f.id) && !f.tagIds.includes(existing.id)
@@ -536,6 +618,7 @@ export default function App() {
                 : f
             )
           );
+          markFilesDirty(addedTo, files);
         }
         showToast(`Tag "${existing.name}" already exists`);
         return;
@@ -557,6 +640,7 @@ export default function App() {
             idSet.has(f.id) ? { ...f, tagIds: [...f.tagIds, newTag.id] } : f
           )
         );
+        markFilesDirty(selectedIds, files);
       }
 
       showToast(
@@ -564,12 +648,17 @@ export default function App() {
         'success'
       );
     },
-    [selectedIds, showToast, tags]
+    [files, markFilesDirty, selectedIds, showToast, tags]
   );
 
-  const handleRenameTag = useCallback((tagId: string, name: string) => {
-    setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, name } : t)));
-  }, []);
+  const handleRenameTag = useCallback(
+    (tagId: string, name: string) => {
+      setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, name } : t)));
+      const affected = files.filter((f) => f.tagIds.includes(tagId)).map((f) => f.id);
+      markFilesDirty(affected, files);
+    },
+    [files, markFilesDirty]
+  );
 
   const handleChangeTagColor = useCallback((tagId: string, color: string) => {
     setTags((prev) => prev.map((t) => (t.id === tagId ? { ...t, color } : t)));
@@ -578,14 +667,16 @@ export default function App() {
   const handleDeleteTag = useCallback(
     (tagId: string) => {
       const target = tagsById.get(tagId);
+      const affected = files.filter((f) => f.tagIds.includes(tagId)).map((f) => f.id);
       setTags((prev) => prev.filter((t) => t.id !== tagId));
       setFiles((prev) =>
         prev.map((f) => ({ ...f, tagIds: f.tagIds.filter((id) => id !== tagId) }))
       );
+      markFilesDirty(affected, files);
       setSelectedTagIds((prev) => prev.filter((id) => id !== tagId));
       if (target) showToast(`Deleted tag "${target.name}"`);
     },
-    [showToast, tagsById]
+    [files, markFilesDirty, showToast, tagsById]
   );
 
   const handleToggleTagOnSelected = useCallback(
@@ -594,6 +685,9 @@ export default function App() {
       const idSet = new Set(selectedIds);
       const selectedList = files.filter((f) => idSet.has(f.id));
       const allHaveIt = selectedList.every((f) => f.tagIds.includes(tagId));
+      const changedIds = allHaveIt
+        ? selectedList.map((f) => f.id)
+        : selectedList.filter((f) => !f.tagIds.includes(tagId)).map((f) => f.id);
       setFiles((prev) =>
         prev.map((f) => {
           if (!idSet.has(f.id)) return f;
@@ -604,12 +698,13 @@ export default function App() {
           return { ...f, tagIds: [...f.tagIds, tagId] };
         })
       );
+      markFilesDirty(changedIds, files);
     },
-    [files, selectedIds]
+    [files, markFilesDirty, selectedIds]
   );
 
   // Fast folder indexing: registers local File references without upfront PCM decoding.
-  // Audio buffers and waveforms are decoded lazily when played so large folders open instantly.
+  // Preserves the complete nested subfolder tree from the drive and auto-expands it in the sidebar.
   const importAudioEntries = useCallback(
     async (
       entries: Array<{
@@ -617,10 +712,10 @@ export default function App() {
         pathSegments: string[];
         handle?: FileSystemFileHandleLike;
       }>,
-      customRootLabel?: string
+      extraFolderPaths: string[][] = []
     ) => {
       const audioEntries = entries.filter((e) => isAudioFileName(e.file.name));
-      if (audioEntries.length === 0) {
+      if (audioEntries.length === 0 && extraFolderPaths.length === 0) {
         showToast('No supported audio files found (WAV, MP3, FLAC, OGG, M4A, AIFF).', 'warning');
         return;
       }
@@ -629,11 +724,34 @@ export default function App() {
       try {
         let nextFolders = [...folders];
         const newFiles: SoundFile[] = [];
-        const fallbackFolderId =
-          selectedFolderId ?? folders[0]?.id ?? 'f-sfx';
+        const movedFolderByFileId = new Map<string, { folderId: string; relativePath: string }>();
+        const touchedFolderIds = new Set<string>();
+        let importedRootId: string | null = null;
 
-        if (customRootLabel) {
-          setRootDriveLabel(customRootLabel);
+        // If files are dropped directly with no folder path, create/use an "Imported Files" folder only as fallback
+        const needsFallbackFolder = audioEntries.some((e) => e.pathSegments.length === 0);
+        const fallbackFolderId =
+          selectedFolderId ??
+          (needsFallbackFolder
+            ? (() => {
+                const res = ensureFolderPath(['Imported files'], nextFolders, null, 'local');
+                nextFolders = res.folders;
+                res.touchedIds.forEach((id) => touchedFolderIds.add(id));
+                return res.leafId ?? 'f-imported';
+              })()
+            : folders[0]?.id ?? 'f-imported');
+
+        // Include all discovered subfolders when the tree is reasonably sized so empty subfolders stay visible too
+        if (extraFolderPaths.length > 0 && extraFolderPaths.length <= 250) {
+          for (const segs of extraFolderPaths) {
+            if (segs.length === 0) continue;
+            const res = ensureFolderPath(segs, nextFolders, null, 'local');
+            nextFolders = res.folders;
+            res.touchedIds.forEach((id) => touchedFolderIds.add(id));
+            if (!importedRootId && res.touchedIds[0]) {
+              importedRootId = res.touchedIds[0];
+            }
+          }
         }
 
         const placeholderPeaks = Array.from({ length: 96 }, () => 0.14);
@@ -646,12 +764,25 @@ export default function App() {
         }
 
         let relinkedCount = 0;
-        let firstTouchedId: string | null = null;
+        let firstTouchedFileId: string | null = null;
         let handlesUpdated = false;
 
         for (let i = 0; i < audioEntries.length; i++) {
           const entry = audioEntries[i];
-          const relPath = [...entry.pathSegments, entry.file.name].join('\\');
+          const hasPath = entry.pathSegments.length > 0;
+          const folderRes = hasPath
+            ? ensureFolderPath(entry.pathSegments, nextFolders, null, 'local')
+            : { folders: nextFolders, leafId: fallbackFolderId, touchedIds: [] as string[] };
+          nextFolders = folderRes.folders;
+          folderRes.touchedIds.forEach((id) => touchedFolderIds.add(id));
+          if (!importedRootId && folderRes.touchedIds[0]) {
+            importedRootId = folderRes.touchedIds[0];
+          }
+          const folderId = folderRes.leafId ?? fallbackFolderId;
+          const relPath = hasPath
+            ? [...entry.pathSegments, entry.file.name].join('\\')
+            : entry.file.name;
+
           const matched =
             existingByPath.get(relPath.toLowerCase()) ??
             existingByNameSize.get(`${entry.file.name.toLowerCase()}::${entry.file.size}`);
@@ -662,17 +793,14 @@ export default function App() {
               fileHandleMapRef.current.set(matched.id, entry.handle);
               handlesUpdated = true;
             }
+            // Repair folder placement if this file was previously imported flat
+            if (hasPath && (matched.folderId !== folderId || matched.relativePath !== relPath)) {
+              movedFolderByFileId.set(matched.id, { folderId, relativePath: relPath });
+            }
             relinkedCount++;
-            if (!firstTouchedId) firstTouchedId = matched.id;
+            if (!firstTouchedFileId) firstTouchedFileId = matched.id;
             continue;
           }
-
-          const folderRes =
-            entry.pathSegments.length > 0
-              ? ensureFolderPath(entry.pathSegments, nextFolders, null)
-              : { folders: nextFolders, leafId: fallbackFolderId };
-          nextFolders = folderRes.folders;
-          const folderId = folderRes.leafId ?? fallbackFolderId;
 
           const id = makeId('local');
           const ext = detectAudioFormat(entry.file.name);
@@ -726,33 +854,66 @@ export default function App() {
           setHandleVersion((v) => v + 1);
         }
 
-        if (newFiles.length > 0) {
-          setFolders(nextFolders);
-          setFiles((prev) => [...newFiles, ...prev]);
-          setSelectedIds([newFiles[0].id]);
-          setFocusedId(newFiles[0].id);
+        setFolders(nextFolders);
+
+        if (newFiles.length > 0 || movedFolderByFileId.size > 0) {
+          setFiles((prev) => {
+            const patched =
+              movedFolderByFileId.size > 0
+                ? prev.map((f) => {
+                    const move = movedFolderByFileId.get(f.id);
+                    return move
+                      ? { ...f, folderId: move.folderId, relativePath: move.relativePath }
+                      : f;
+                  })
+                : prev;
+            return newFiles.length > 0 ? [...newFiles, ...patched] : patched;
+          });
+        }
+
+        // Expand the entire newly added/relinked folder tree and select its root node
+        if (touchedFolderIds.size > 0) {
+          setExpandRequest({ ids: Array.from(touchedFolderIds), nonce: Date.now() });
+        }
+
+        if (importedRootId) {
+          setActiveSmartView(null);
+          setSelectedFolderId(importedRootId);
+          setIncludeSubfolders(true);
+        } else if (newFiles.length > 0) {
           setActiveSmartView('all');
           setSelectedFolderId(null);
-        } else if (firstTouchedId) {
-          setSelectedIds([firstTouchedId]);
-          setFocusedId(firstTouchedId);
         }
+
+        if (newFiles.length > 0) {
+          setSelectedIds([newFiles[0].id]);
+          setFocusedId(newFiles[0].id);
+        } else if (firstTouchedFileId) {
+          setSelectedIds([firstTouchedFileId]);
+          setFocusedId(firstTouchedFileId);
+        }
+
+        const rootName = importedRootId
+          ? nextFolders.find((f) => f.id === importedRootId)?.name
+          : undefined;
 
         if (newFiles.length > 0 && relinkedCount > 0) {
           showToast(
-            `Added ${newFiles.length} new file${newFiles.length === 1 ? '' : 's'} and re-linked ${relinkedCount} existing`,
+            `Added ${newFiles.length} new file${newFiles.length === 1 ? '' : 's'} & re-linked ${relinkedCount}${rootName ? ` in "${rootName}"` : ''}`,
             'success'
           );
         } else if (relinkedCount > 0) {
           showToast(
-            `Re-linked ${relinkedCount} existing file${relinkedCount === 1 ? '' : 's'} — tags preserved and ready to play`,
+            `Re-linked ${relinkedCount} file${relinkedCount === 1 ? '' : 's'}${rootName ? ` in "${rootName}"` : ''} — folder tree restored`,
             'success'
           );
-        } else {
+        } else if (newFiles.length > 0) {
           showToast(
-            `Added ${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'} — click play to load waveform`,
+            `Added "${rootName ?? 'folder'}" (${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'})`,
             'success'
           );
+        } else if (rootName) {
+          showToast(`Added folder "${rootName}" (no audio files found inside yet)`, 'neutral');
         }
       } finally {
         setIsImporting(false);
@@ -784,11 +945,15 @@ export default function App() {
           pathSegments: string[];
           handle: FileSystemFileHandleLike;
         }> = [];
+        const folderPaths: string[][] = [[dirHandle.name]];
 
         const walk = async (handle: FileSystemDirectoryHandleLike, rel: string[]) => {
           for await (const entry of handle.values()) {
             if (entry.kind === 'directory') {
-              await walk(entry as FileSystemDirectoryHandleLike, [...rel, entry.name]);
+              if (SKIP_DIR_NAMES.has(entry.name.toLowerCase())) continue;
+              const nextRel = [...rel, entry.name];
+              folderPaths.push(nextRel);
+              await walk(entry as FileSystemDirectoryHandleLike, nextRel);
             } else if (entry.kind === 'file' && isAudioFileName(entry.name)) {
               const fh = entry as FileSystemFileHandleLike;
               const file = await fh.getFile();
@@ -798,7 +963,7 @@ export default function App() {
         };
 
         await walk(dirHandle, [dirHandle.name]);
-        await importAudioEntries(collected, dirHandle.name);
+        await importAudioEntries(collected, folderPaths);
         return;
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') return;
@@ -809,110 +974,153 @@ export default function App() {
     dirInputRef.current?.click();
   }, [importAudioEntries]);
 
-  const handleWriteTagsToSelected = useCallback(async () => {
-    if (selectedFiles.length === 0) return;
+  const writeFilesToDisk = useCallback(
+    async (targetFiles: SoundFile[]) => {
+      if (targetFiles.length === 0) return;
 
-    const candidates = selectedFiles.filter(
-      (f) => f.source === 'local' && canWriteFormat(f.extension) && fileHandleMapRef.current.has(f.id)
-    );
-
-    if (candidates.length === 0) {
-      showToast(
-        'Open an MP3 or WAV folder in Microsoft Edge to write tags directly into files.',
-        'warning'
+      const candidates = targetFiles.filter(
+        (f) => f.source === 'local' && canWriteFormat(f.extension) && fileHandleMapRef.current.has(f.id)
       );
-      return;
-    }
 
-    setIsWritingTags(true);
-    let written = 0;
-    let failed = 0;
-    const skipped = selectedFiles.length - candidates.length;
+      if (candidates.length === 0) {
+        showToast(
+          'Open an MP3 or WAV folder in Microsoft Edge to write tags directly into files.',
+          'warning'
+        );
+        return;
+      }
 
-    try {
-      const updatedSizes = new Map<string, number>();
+      setIsWritingTags(true);
+      let written = 0;
+      let failed = 0;
+      const skipped = targetFiles.length - candidates.length;
+      const writtenIds: string[] = [];
 
-      for (const file of candidates) {
-        const handle = fileHandleMapRef.current.get(file.id);
-        if (!handle || typeof handle.createWritable !== 'function') {
-          failed++;
-          continue;
-        }
+      try {
+        const updatedSizes = new Map<string, number>();
 
-        try {
-          if (typeof handle.queryPermission === 'function') {
-            const state = await handle.queryPermission({ mode: 'readwrite' });
-            if (state !== 'granted' && typeof handle.requestPermission === 'function') {
-              const requested = await handle.requestPermission({ mode: 'readwrite' });
-              if (requested !== 'granted') {
-                failed++;
-                continue;
-              }
-            }
+        for (const file of candidates) {
+          const handle = fileHandleMapRef.current.get(file.id);
+          if (!handle || typeof handle.createWritable !== 'function') {
+            failed++;
+            continue;
           }
 
-          const currentFile = await handle.getFile();
-          const buffer = await currentFile.arrayBuffer();
-          const assignedTags = file.tagIds
-            .map((id) => tagsById.get(id))
-            .filter((t): t is TagItem => Boolean(t));
-          const orderedTags = [...assignedTags].sort(
-            (a, b) => Number(b.favorite) - Number(a.favorite)
-          );
+          try {
+            if (typeof handle.queryPermission === 'function') {
+              const state = await handle.queryPermission({ mode: 'readwrite' });
+              if (state !== 'granted' && typeof handle.requestPermission === 'function') {
+                const requested = await handle.requestPermission({ mode: 'readwrite' });
+                if (requested !== 'granted') {
+                  failed++;
+                  continue;
+                }
+              }
+            }
 
-          const payload = {
-            title: file.name.replace(/\.[^.]+$/, ''),
-            tags: orderedTags.map((t) => t.name),
-            genre: orderedTags[0]?.name || '',
-            comments: file.notes,
-            rating: file.rating,
-            bpm: file.bpm,
-            musicalKey: file.musicalKey,
-          };
+            const currentFile = await handle.getFile();
+            const buffer = await currentFile.arrayBuffer();
+            const assignedTags = file.tagIds
+              .map((id) => tagsById.get(id))
+              .filter((t): t is TagItem => Boolean(t));
+            const orderedTags = [...assignedTags].sort(
+              (a, b) => Number(b.favorite) - Number(a.favorite)
+            );
 
-          const updatedBuffer =
-            file.extension === 'WAV'
-              ? writeWavTags(buffer, payload)
-              : writeMp3Tags(buffer, payload);
+            const payload = {
+              title: file.name.replace(/\.[^.]+$/, ''),
+              tags: orderedTags.map((t) => t.name),
+              genre: orderedTags[0]?.name || '',
+              comments: file.notes,
+              rating: file.rating,
+              bpm: file.bpm,
+              musicalKey: file.musicalKey,
+            };
 
-          const writable = await handle.createWritable();
-          await writable.write(updatedBuffer);
-          await writable.close();
+            const updatedBuffer =
+              file.extension === 'WAV'
+                ? writeWavTags(buffer, payload)
+                : writeMp3Tags(buffer, payload);
 
-          const freshFile = await handle.getFile();
-          player.registerLocalFile(file.id, freshFile);
-          updatedSizes.set(file.id, freshFile.size);
-          written++;
-        } catch {
-          failed++;
+            const writable = await handle.createWritable();
+            await writable.write(updatedBuffer);
+            await writable.close();
+
+            const freshFile = await handle.getFile();
+            player.registerLocalFile(file.id, freshFile);
+            updatedSizes.set(file.id, freshFile.size);
+            writtenIds.push(file.id);
+            written++;
+          } catch {
+            failed++;
+          }
         }
-      }
 
-      if (updatedSizes.size > 0) {
-        setFiles((prev) =>
-          prev.map((f) =>
-            updatedSizes.has(f.id)
-              ? { ...f, sizeBytes: updatedSizes.get(f.id)!, lastModified: Date.now() }
-              : f
+        if (updatedSizes.size > 0) {
+          setFiles((prev) =>
+            prev.map((f) =>
+              updatedSizes.has(f.id)
+                ? { ...f, sizeBytes: updatedSizes.get(f.id)!, lastModified: Date.now() }
+                : f
+            )
+          );
+        }
+
+        if (writtenIds.length > 0) {
+          setDirtyFileIds((prev) => {
+            const next = new Set(prev);
+            for (const id of writtenIds) next.delete(id);
+            return next;
+          });
+        }
+
+        if (written > 0) {
+          const extra: string[] = [];
+          if (skipped > 0) extra.push(`${skipped} skipped`);
+          if (failed > 0) extra.push(`${failed} failed`);
+          showToast(
+            `Updated tags on ${written} file${written === 1 ? '' : 's'} on disk${extra.length ? ` (${extra.join(', ')})` : ''}`,
+            failed > 0 ? 'warning' : 'success'
+          );
+        } else {
+          showToast('Could not write tags to the file(s). Check write permission.', 'warning');
+        }
+      } finally {
+        setIsWritingTags(false);
+      }
+    },
+    [player, showToast, tagsById]
+  );
+
+  const handleWriteTagsToSelected = useCallback(async () => {
+    await writeFilesToDisk(selectedFiles);
+  }, [selectedFiles, writeFilesToDisk]);
+
+  const dirtyWritableFiles = useMemo(
+    () =>
+      files.filter(
+        (f) => dirtyFileIds.has(f.id) && f.source === 'local' && canWriteFormat(f.extension)
+      ),
+    [dirtyFileIds, files]
+  );
+
+  const dirtyReadyFiles = useMemo(
+    () =>
+      handleVersion >= 0
+        ? dirtyWritableFiles.filter(
+            (f) => typeof fileHandleMapRef.current.get(f.id)?.createWritable === 'function'
           )
-        );
-      }
+        : [],
+    [dirtyWritableFiles, handleVersion]
+  );
 
-      if (written > 0) {
-        const extra: string[] = [];
-        if (skipped > 0) extra.push(`${skipped} skipped`);
-        if (failed > 0) extra.push(`${failed} failed`);
-        showToast(
-          `Wrote tags to ${written} file${written === 1 ? '' : 's'} on disk${extra.length ? ` (${extra.join(', ')})` : ''}`,
-          failed > 0 ? 'warning' : 'success'
-        );
-      } else {
-        showToast('Could not write tags to the selected file(s). Check write permission.', 'warning');
-      }
-    } finally {
-      setIsWritingTags(false);
+  const handleWriteAllChangedFiles = useCallback(async () => {
+    if (dirtyReadyFiles.length === 0) {
+      showToast('Relink the folder in Microsoft Edge to write uncommitted changes.', 'warning');
+      return;
     }
-  }, [player, selectedFiles, showToast, tagsById]);
+    await writeFilesToDisk(dirtyReadyFiles);
+  }, [dirtyReadyFiles, showToast, writeFilesToDisk]);
 
   // Row selection (single, Ctrl, Shift range)
   const handleRowSelect = useCallback(
@@ -965,6 +1173,14 @@ export default function App() {
     const prevFiles = files;
     const idSet = new Set(selectedIds);
     setFiles((prev) => prev.filter((f) => !idSet.has(f.id)));
+    setDirtyFileIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const id of idSet) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
     if (player.playingId && idSet.has(player.playingId)) {
       player.stop();
     }
@@ -1092,6 +1308,7 @@ export default function App() {
         setFolders(data.folders);
         setTags(ensureUniqueTagColors(data.tags));
         setFiles(data.files);
+        setDirtyFileIds(new Set());
         setSelectedIds(data.files[0] ? [data.files[0].id] : []);
         setFocusedId(data.files[0]?.id ?? null);
         setExportModalOpen(false);
@@ -1111,16 +1328,73 @@ export default function App() {
     }
   };
 
-  const handleWindowDrop = (e: React.DragEvent) => {
+  const handleWindowDrop = async (e: React.DragEvent) => {
     setIsDraggingFiles(false);
-    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
     if (e.dataTransfer.types.includes('application/x-waveshelf-files')) return;
+    if (!e.dataTransfer.items && (!e.dataTransfer.files || e.dataTransfer.files.length === 0)) return;
     e.preventDefault();
+
+    const collected: Array<{ file: File; pathSegments: string[] }> = [];
+    const folderPaths: string[][] = [];
+
+    const readWebkitEntry = async (entry: WebkitEntryLike, parentSegs: string[]): Promise<void> => {
+      if (entry.isFile && entry.file) {
+        const file = await new Promise<File | null>((resolve) => {
+          entry.file!(
+            (f) => resolve(f),
+            () => resolve(null)
+          );
+        });
+        if (file && isAudioFileName(file.name)) {
+          collected.push({ file, pathSegments: parentSegs });
+        }
+        return;
+      }
+      if (entry.isDirectory && entry.createReader) {
+        if (SKIP_DIR_NAMES.has(entry.name.toLowerCase())) return;
+        const nextSegs = [...parentSegs, entry.name];
+        folderPaths.push(nextSegs);
+        const reader = entry.createReader();
+        const children: WebkitEntryLike[] = [];
+        while (true) {
+          const batch = await new Promise<WebkitEntryLike[]>((resolve) => {
+            reader.readEntries(
+              (entries) => resolve(entries),
+              () => resolve([])
+            );
+          });
+          if (batch.length === 0) break;
+          children.push(...batch);
+        }
+        for (const child of children) {
+          await readWebkitEntry(child, nextSegs);
+        }
+      }
+    };
+
+    const items = Array.from(e.dataTransfer.items ?? []);
+    const entries: WebkitEntryLike[] = [];
+    for (const item of items) {
+      const fn = (item as unknown as { webkitGetAsEntry?: () => WebkitEntryLike | null }).webkitGetAsEntry;
+      const entry = typeof fn === 'function' ? fn.call(item) : null;
+      if (entry) entries.push(entry);
+    }
+
+    if (entries.length > 0) {
+      for (const entry of entries) {
+        await readWebkitEntry(entry, []);
+      }
+      if (collected.length > 0 || folderPaths.length > 0) {
+        await importAudioEntries(collected, folderPaths);
+      }
+      return;
+    }
+
     const dropped = Array.from(e.dataTransfer.files).map((file) => ({
       file,
       pathSegments: [],
     }));
-    void importAudioEntries(dropped);
+    await importAudioEntries(dropped);
   };
 
   const hasActiveFilters =
@@ -1207,7 +1481,6 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <FolderSidebar
           width={paneWidths.left}
-          rootDriveLabel={rootDriveLabel}
           folders={folders}
           tags={tags}
           filesCountByFolder={filesCountByFolder}
@@ -1218,6 +1491,7 @@ export default function App() {
           selectedFolderId={selectedFolderId}
           selectedTagIds={selectedTagIds}
           tagFilterMode={tagFilterMode}
+          expandRequest={expandRequest}
           onSelectSmartView={(view) => {
             setActiveSmartView(view);
             setSelectedFolderId(null);
@@ -1234,6 +1508,7 @@ export default function App() {
           onClearTagFilters={() => setSelectedTagIds([])}
           onChangeTagFilterMode={setTagFilterMode}
           onToggleFavoriteTag={handleToggleFavoriteTag}
+          onAddDriveFolder={() => void handleOpenLocalFolder()}
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
           onDeleteFolder={handleDeleteFolder}
@@ -1407,16 +1682,27 @@ export default function App() {
           onToggleFavoriteTag={handleToggleFavoriteTag}
           onCreateAndApplyTag={(name, favorite) => handleCreateTag(name, favorite, true)}
           onMoveSelectedToFolder={(folderId) => handleMoveFilesToFolder(selectedIds, folderId)}
-          onUpdateSelectedFile={(fileId, patch) =>
+          onUpdateSelectedFile={(fileId, patch) => {
             setFiles((prev) =>
               prev.map((f) => (f.id === fileId ? { ...f, ...patch } : f))
-            )
-          }
+            );
+            if (
+              'notes' in patch ||
+              'bpm' in patch ||
+              'musicalKey' in patch ||
+              'rating' in patch ||
+              'tagIds' in patch ||
+              'name' in patch
+            ) {
+              markFilesDirty([fileId], files);
+            }
+          }}
           onSetRatingForSelected={(rating) => {
             const idSet = new Set(selectedIds);
             setFiles((prev) =>
               prev.map((f) => (idSet.has(f.id) ? { ...f, rating } : f))
             );
+            markFilesDirty(selectedIds, files);
           }}
           onToggleStarForSelected={() => {
             const idSet = new Set(selectedIds);
@@ -1439,6 +1725,9 @@ export default function App() {
           }
           isWritingTags={isWritingTags}
           onWriteTagsToFiles={() => void handleWriteTagsToSelected()}
+          dirtyTotalCount={dirtyWritableFiles.length}
+          dirtyReadyCount={dirtyReadyFiles.length}
+          onWriteAllChangedFiles={() => void handleWriteAllChangedFiles()}
           canSkipTrack={visibleFiles.length > 0}
           onNextTrack={() => handleStepTrack(1)}
         />
@@ -1507,13 +1796,21 @@ export default function App() {
           const picked = Array.from(e.target.files ?? []);
           e.target.value = '';
           if (picked.length === 0) return;
+          const folderPathsSet = new Set<string>();
+          const folderPaths: string[][] = [];
           const entries = picked.map((file) => {
             const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
-            const parts = rel ? rel.split('/').slice(0, -1) : [];
+            const parts = rel ? rel.split(/[\\/]/).filter(Boolean).slice(0, -1) : [];
+            if (parts.length > 0) {
+              const key = parts.join('/').toLowerCase();
+              if (!folderPathsSet.has(key)) {
+                folderPathsSet.add(key);
+                folderPaths.push(parts);
+              }
+            }
             return { file, pathSegments: parts };
           });
-          const rootName = entries[0]?.pathSegments[0];
-          void importAudioEntries(entries, rootName);
+          void importAudioEntries(entries, folderPaths);
         }}
       />
       <input
@@ -1580,6 +1877,7 @@ export default function App() {
           setFolders(SEED_FOLDERS);
           setTags(SEED_TAGS);
           setFiles(SEED_FILES);
+          setDirtyFileIds(new Set());
           setSelectedFolderId(null);
           setActiveSmartView('all');
           setSelectedTagIds([]);

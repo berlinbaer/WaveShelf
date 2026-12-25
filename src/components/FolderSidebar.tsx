@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Folder,
   FolderOpen,
@@ -10,6 +12,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   Star,
   Tag,
   Trash2,
@@ -20,7 +23,6 @@ import { getTagBubbleColor } from '../utils/tagColors';
 
 interface FolderSidebarProps {
   width?: number;
-  rootDriveLabel: string;
   folders: FolderNode[];
   tags: TagItem[];
   filesCountByFolder: Map<string, number>;
@@ -36,12 +38,14 @@ interface FolderSidebarProps {
   selectedFolderId: string | null;
   selectedTagIds: string[];
   tagFilterMode: TagFilterMode;
+  expandRequest: { ids: string[]; nonce: number } | null;
   onSelectSmartView: (view: SmartView) => void;
   onSelectFolder: (folderId: string) => void;
   onToggleTagFilter: (tagId: string) => void;
   onClearTagFilters: () => void;
   onChangeTagFilterMode: (mode: TagFilterMode) => void;
   onToggleFavoriteTag: (tagId: string) => void;
+  onAddDriveFolder: () => void;
   onCreateFolder: (parentId: string | null, name: string) => void;
   onRenameFolder: (folderId: string, name: string) => void;
   onDeleteFolder: (folderId: string) => void;
@@ -54,7 +58,6 @@ interface FolderSidebarProps {
 
 export function FolderSidebar({
   width = 268,
-  rootDriveLabel,
   folders,
   tags,
   filesCountByFolder,
@@ -65,12 +68,14 @@ export function FolderSidebar({
   selectedFolderId,
   selectedTagIds,
   tagFilterMode,
+  expandRequest,
   onSelectSmartView,
   onSelectFolder,
   onToggleTagFilter,
   onClearTagFilters,
   onChangeTagFilterMode,
   onToggleFavoriteTag,
+  onAddDriveFolder,
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
@@ -93,18 +98,47 @@ export function FolderSidebar({
   const [newTagDraft, setNewTagDraft] = useState('');
   const [addingTag, setAddingTag] = useState(false);
 
+  // Auto-expand newly added or relinked drive folder trees
+  useEffect(() => {
+    if (!expandRequest || expandRequest.ids.length === 0) return;
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of expandRequest.ids) next.add(id);
+      return next;
+    });
+  }, [expandRequest]);
+
   const childrenMap = useMemo(() => {
     const map = new Map<string | null, FolderNode[]>();
+    const validIds = new Set(folders.map((f) => f.id));
     for (const folder of folders) {
-      const list = map.get(folder.parentId) ?? [];
+      // Treat orphaned folders whose parent was removed as root nodes so they never disappear
+      const key = folder.parentId && validIds.has(folder.parentId) ? folder.parentId : null;
+      const list = map.get(key) ?? [];
       list.push(folder);
-      map.set(folder.parentId, list);
+      map.set(key, list);
     }
     for (const list of map.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name));
+      list.sort((a, b) => {
+        // Keep real drive folders grouped before built-in sample folders at root level
+        if (a.parentId === null && b.parentId === null) {
+          const aLocal = a.source === 'local' ? 0 : 1;
+          const bLocal = b.source === 'local' ? 0 : 1;
+          if (aLocal !== bLocal) return aLocal - bLocal;
+        }
+        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      });
     }
     return map;
   }, [folders]);
+
+  const expandableFolderIds = useMemo(
+    () => folders.filter((f) => (childrenMap.get(f.id)?.length ?? 0) > 0).map((f) => f.id),
+    [childrenMap, folders]
+  );
+
+  const allExpanded =
+    expandableFolderIds.length > 0 && expandableFolderIds.every((id) => expandedIds.has(id));
 
   const favoriteTags = useMemo(
     () => tags.filter((t) => t.favorite).sort((a, b) => a.name.localeCompare(b.name)),
@@ -163,6 +197,7 @@ export function FolderSidebar({
       const isSelected = !activeSmartView && selectedFolderId === folder.id;
       const isDragOver = dragOverFolderId === folder.id;
       const count = recursiveCountByFolder.get(folder.id) ?? filesCountByFolder.get(folder.id) ?? 0;
+      const isRootLocal = depth === 0 && folder.source === 'local';
 
       return (
         <div key={folder.id}>
@@ -172,8 +207,7 @@ export function FolderSidebar({
                 e.preventDefault();
                 commitRenameFolder();
               }}
-              className="flex items-center gap-1 pr-2 py-1"
-              style={{ paddingLeft: `${10 + depth * 14}px` }}
+              className="flex items-center gap-1 pr-2 py-1 pl-1"
             >
               <Folder className="w-4 h-4 shrink-0 text-[#0067C0] dark:text-[#4CC2FF]" />
               <input
@@ -193,17 +227,21 @@ export function FolderSidebar({
             </form>
           ) : (
             <div
-              className={`group relative flex items-center gap-1 pr-2 h-8 rounded cursor-pointer transition-colors duration-150 ${
+              className={`group relative flex items-center gap-1 pr-2 pl-1 h-8 rounded cursor-pointer transition-colors duration-150 ${
                 isDragOver
                   ? 'bg-[#0067C0]/15 ring-1 ring-inset ring-[#0067C0] dark:bg-[#4CC2FF]/15 dark:ring-[#4CC2FF]'
                   : isSelected
                     ? 'bg-[#E3EEF8] dark:bg-[#1D3247] text-[#004A8C] dark:text-[#7CD0FF] font-medium'
                     : 'text-[#2C333F] dark:text-[#CBD5E1] hover:bg-[#ECEFF3] dark:hover:bg-[#1E242E]'
               }`}
-              style={{ paddingLeft: `${6 + depth * 14}px` }}
+              title={folder.windowsDrivePath || folder.name}
               onClick={() => {
                 onSelectFolder(folder.id);
                 onCloseMobile();
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (children.length > 0) toggleExpand(folder.id);
               }}
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes('application/x-waveshelf-files')) {
@@ -249,7 +287,13 @@ export function FolderSidebar({
                 )}
               </button>
 
-              {isSelected || isExpanded ? (
+              {isRootLocal ? (
+                <HardDrive
+                  className={`w-4 h-4 shrink-0 ${
+                    isSelected ? 'text-[#0067C0] dark:text-[#4CC2FF]' : 'text-[#0067C0]/80 dark:text-[#4CC2FF]/80'
+                  }`}
+                />
+              ) : isSelected || isExpanded ? (
                 <FolderOpen
                   className={`w-4 h-4 shrink-0 ${
                     isSelected ? 'text-[#0067C0] dark:text-[#4CC2FF]' : 'text-[#C68A1E] dark:text-[#E0A941]'
@@ -279,9 +323,23 @@ export function FolderSidebar({
 
               {menuFolderId === folder.id && (
                 <div
-                  className="absolute right-2 top-8 z-30 w-40 rounded-md border border-[#D4DAE3] dark:border-[#2C3544] bg-white dark:bg-[#191E27] shadow-lg py-1"
+                  className="absolute right-2 top-8 z-30 w-44 rounded-md border border-[#D4DAE3] dark:border-[#2C3544] bg-white dark:bg-[#191E27] shadow-lg py-1"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {isRootLocal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuFolderId(null);
+                        onAddDriveFolder();
+                        onCloseMobile();
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-[#1E293B] dark:text-[#E2E8F0] hover:bg-[#F1F5F9] dark:hover:bg-[#232A36]"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-[#64748B]" />
+                      <span>Relink / rescan</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -316,41 +374,44 @@ export function FolderSidebar({
                     className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[12.5px] text-[#B91C1C] dark:text-[#F87171] hover:bg-[#FEE2E2]/60 dark:hover:bg-[#451A1A]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete folder</span>
+                    <span>Remove from library</span>
                   </button>
                 </div>
               )}
             </div>
           )}
 
-          {creatingUnderParentId === folder.id && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitNewFolder();
-              }}
-              className="flex items-center gap-1.5 pr-2 py-1"
-              style={{ paddingLeft: `${26 + depth * 14}px` }}
-            >
-              <FolderPlus className="w-4 h-4 shrink-0 text-[#0067C0] dark:text-[#4CC2FF]" />
-              <input
-                autoFocus
-                placeholder="Subfolder name"
-                value={newFolderDraft}
-                onChange={(e) => setNewFolderDraft(e.target.value)}
-                onBlur={commitNewFolder}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setCreatingUnderParentId(undefined);
-                    setNewFolderDraft('');
-                  }
-                }}
-                className="flex-1 min-w-0 h-7 px-1.5 text-[13px] rounded border border-[#0067C0] dark:border-[#4CC2FF] bg-white dark:bg-[#1A1F28] text-[#14171F] dark:text-[#E6E9EF] outline-none"
-              />
-            </form>
-          )}
+          {((isExpanded && children.length > 0) || creatingUnderParentId === folder.id) && (
+            <div className="ml-[14px] pl-[10px] border-l border-[#D4DAE3] dark:border-[#2A3342] space-y-0.5">
+              {creatingUnderParentId === folder.id && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitNewFolder();
+                  }}
+                  className="flex items-center gap-1.5 pr-2 py-1 pl-1"
+                >
+                  <FolderPlus className="w-4 h-4 shrink-0 text-[#0067C0] dark:text-[#4CC2FF]" />
+                  <input
+                    autoFocus
+                    placeholder="Subfolder name"
+                    value={newFolderDraft}
+                    onChange={(e) => setNewFolderDraft(e.target.value)}
+                    onBlur={commitNewFolder}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setCreatingUnderParentId(undefined);
+                        setNewFolderDraft('');
+                      }
+                    }}
+                    className="flex-1 min-w-0 h-7 px-1.5 text-[13px] rounded border border-[#0067C0] dark:border-[#4CC2FF] bg-white dark:bg-[#1A1F28] text-[#14171F] dark:text-[#E6E9EF] outline-none"
+                  />
+                </form>
+              )}
 
-          {isExpanded && children.length > 0 && renderFolderBranch(folder.id, depth + 1)}
+              {isExpanded && children.length > 0 && renderFolderBranch(folder.id, depth + 1)}
+            </div>
+          )}
         </div>
       );
     });
@@ -422,55 +483,67 @@ export function FolderSidebar({
 
         {/* Folder structure */}
         <div>
-          <div className="flex items-center justify-between px-2 pb-1.5">
-            <span className="text-[12px] font-medium text-[#5B6574] dark:text-[#8E99AB] truncate" title={rootDriveLabel}>
+          <div className="flex items-center justify-between gap-1.5 px-2 pb-1.5">
+            <span className="text-[12px] font-medium text-[#5B6574] dark:text-[#8E99AB] truncate">
               Folders
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setCreatingUnderParentId(null);
-                setNewFolderDraft('');
-              }}
-              aria-label="Create root folder"
-              title="New folder"
-              className="w-6 h-6 flex items-center justify-center rounded text-[#5B6574] dark:text-[#8E99AB] hover:bg-[#E4E9F0] dark:hover:bg-[#232A36] hover:text-[#14171F] dark:hover:text-[#E6E9EF] transition-colors"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="px-2 pb-1 text-[11px] font-mono text-[#64748B] dark:text-[#7E899B] truncate">
-            {rootDriveLabel}
-          </div>
-
-          {creatingUnderParentId === null && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitNewFolder();
-              }}
-              className="flex items-center gap-1.5 px-2 py-1"
-            >
-              <FolderPlus className="w-4 h-4 shrink-0 text-[#0067C0] dark:text-[#4CC2FF]" />
-              <input
-                autoFocus
-                placeholder="Folder name"
-                value={newFolderDraft}
-                onChange={(e) => setNewFolderDraft(e.target.value)}
-                onBlur={commitNewFolder}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setCreatingUnderParentId(undefined);
-                    setNewFolderDraft('');
-                  }
+            <div className="flex items-center gap-1 shrink-0">
+              {expandableFolderIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (allExpanded) {
+                      setExpandedIds(new Set());
+                    } else {
+                      setExpandedIds(new Set(expandableFolderIds));
+                    }
+                  }}
+                  aria-label={allExpanded ? 'Collapse all folders' : 'Expand all folders'}
+                  title={allExpanded ? 'Collapse all' : 'Expand all'}
+                  className="w-6 h-6 flex items-center justify-center rounded text-[#5B6574] dark:text-[#8E99AB] hover:bg-[#E4E9F0] dark:hover:bg-[#232A36] hover:text-[#14171F] dark:hover:text-[#E6E9EF] transition-colors"
+                >
+                  {allExpanded ? (
+                    <ChevronsDownUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronsUpDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onAddDriveFolder();
+                  onCloseMobile();
                 }}
-                className="flex-1 min-w-0 h-7 px-1.5 text-[13px] rounded border border-[#0067C0] dark:border-[#4CC2FF] bg-white dark:bg-[#1A1F28] text-[#14171F] dark:text-[#E6E9EF] outline-none"
-              />
-            </form>
-          )}
+                title="Add a folder and its subfolder tree from your drive"
+                className="h-6 px-2 flex items-center gap-1 rounded bg-[#0067C0]/10 dark:bg-[#4CC2FF]/15 text-[#0058A6] dark:text-[#7CD0FF] hover:bg-[#0067C0]/20 dark:hover:bg-[#4CC2FF]/25 text-[11.5px] font-medium transition-colors whitespace-nowrap"
+              >
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add folder</span>
+              </button>
+            </div>
+          </div>
 
-          <div className="space-y-0.5">{renderFolderBranch(null, 0)}</div>
+          {folders.length === 0 ? (
+            <div className="mx-1.5 mt-1 p-3 rounded border border-dashed border-[#CBD5E1] dark:border-[#2C3544] text-center space-y-2">
+              <p className="text-[12px] text-[#64748B] dark:text-[#8E99AB] leading-snug">
+                No folders added yet.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onAddDriveFolder();
+                  onCloseMobile();
+                }}
+                className="h-7 px-3 rounded bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-[#0B121E] text-[12px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>Add folder from drive</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-0.5">{renderFolderBranch(null, 0)}</div>
+          )}
         </div>
 
         {/* Favorite Tags (pinned) */}
