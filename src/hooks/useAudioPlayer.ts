@@ -5,6 +5,8 @@ import { decodeAudioFile, DecodedAudioMeta } from '../utils/audioParser';
 
 const MAX_CACHED_BUFFERS = 16;
 
+export type PlaybackErrorReason = 'missing_file' | 'decode_error' | 'context_error';
+
 interface AudioPlayerControls {
   playingId: string | null;
   isPlaying: boolean;
@@ -21,12 +23,14 @@ interface AudioPlayerControls {
   stop: () => void;
   registerDecodedBuffer: (fileId: string, buffer: AudioBuffer) => void;
   registerLocalFile: (fileId: string, file: File) => void;
+  hasLocalFile: (fileId: string) => boolean;
   getAudioContext: () => AudioContext;
 }
 
 export function useAudioPlayer(
   onTrackEnded?: (fileId: string) => void,
-  onLocalDecoded?: (fileId: string, meta: Omit<DecodedAudioMeta, 'buffer'>) => void
+  onLocalDecoded?: (fileId: string, meta: Omit<DecodedAudioMeta, 'buffer'>) => void,
+  onPlaybackError?: (file: SoundFile, reason: PlaybackErrorReason) => void
 ): AudioPlayerControls {
   const ctxRef = useRef<AudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
@@ -39,8 +43,10 @@ export function useAudioPlayer(
   const startedAtRef = useRef<number>(0);
   const offsetRef = useRef<number>(0);
   const loopRef = useRef<boolean>(false);
+  const volumeRef = useRef<number>(0.8);
   const onEndedRef = useRef(onTrackEnded);
   const onLocalDecodedRef = useRef(onLocalDecoded);
+  const onPlaybackErrorRef = useRef(onPlaybackError);
 
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -58,29 +64,15 @@ export function useAudioPlayer(
   }, [onLocalDecoded]);
 
   useEffect(() => {
+    onPlaybackErrorRef.current = onPlaybackError;
+  }, [onPlaybackError]);
+
+  useEffect(() => {
     loopRef.current = loop;
     if (sourceRef.current) {
       sourceRef.current.loop = loop;
     }
   }, [loop]);
-
-  const getAudioContext = useCallback(() => {
-    if (!ctxRef.current) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const gain = ctx.createGain();
-      gain.gain.value = volume;
-      gain.connect(ctx.destination);
-      ctxRef.current = ctx;
-      gainRef.current = gain;
-    }
-    if (ctxRef.current.state === 'suspended') {
-      void ctxRef.current.resume();
-    }
-    return ctxRef.current;
-  }, [volume]);
 
   const stopRaf = useCallback(() => {
     if (rafRef.current !== null) {
@@ -102,13 +94,55 @@ export function useAudioPlayer(
     }
   }, []);
 
+  const getAudioContext = useCallback(() => {
+    const existing = ctxRef.current;
+    // Recreate context if it was closed (e.g., StrictMode remount, device switch, OS suspend)
+    if (!existing || existing.state === 'closed') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const gain = ctx.createGain();
+      gain.gain.value = volumeRef.current;
+      gain.connect(ctx.destination);
+      ctxRef.current = ctx;
+      gainRef.current = gain;
+      bufferCacheRef.current.clear();
+    }
+    return ctxRef.current!;
+  }, []);
+
+  const ensureRunningContext = useCallback(async () => {
+    const ctx = getAudioContext();
+    const state = ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      try {
+        await Promise.race([
+          ctx.resume(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // If resume fails on a stale context, recreate once cleanly
+        try {
+          await ctx.close();
+        } catch {
+          // ignore
+        }
+        ctxRef.current = null;
+        gainRef.current = null;
+        return getAudioContext();
+      }
+    }
+    return ctx;
+  }, [getAudioContext]);
+
   const cacheBuffer = useCallback((fileId: string, buffer: AudioBuffer) => {
     const cache = bufferCacheRef.current;
     if (cache.has(fileId)) {
       cache.delete(fileId);
     }
     cache.set(fileId, buffer);
-    // Simple LRU eviction to prevent huge RAM usage on large sound libraries
+    // LRU eviction to keep RAM flat on large sound libraries
     while (cache.size > MAX_CACHED_BUFFERS) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
@@ -127,43 +161,51 @@ export function useAudioPlayer(
     localFileMapRef.current.set(fileId, file);
   }, []);
 
+  const hasLocalFile = useCallback((fileId: string) => {
+    return localFileMapRef.current.has(fileId);
+  }, []);
+
   const getOrCreateBuffer = useCallback(
-    async (file: SoundFile): Promise<AudioBuffer | null> => {
+    async (
+      file: SoundFile,
+      ctx: AudioContext
+    ): Promise<{ buffer: AudioBuffer | null; error?: PlaybackErrorReason }> => {
       const cached = bufferCacheRef.current.get(file.id);
       if (cached) {
-        // Promote as most recently used
         cacheBuffer(file.id, cached);
-        return cached;
+        return { buffer: cached };
       }
 
       if (file.source === 'sample' && file.synthPreset) {
-        const ctx = getAudioContext();
-        const synthesized = synthesizePresetBuffer(ctx, file.synthPreset, file.duration);
-        cacheBuffer(file.id, synthesized);
-        return synthesized;
-      }
-
-      const localFile = localFileMapRef.current.get(file.id);
-      if (localFile) {
         try {
-          const ctx = getAudioContext();
-          const decoded = await decodeAudioFile(localFile, ctx);
-          cacheBuffer(file.id, decoded.buffer);
-          onLocalDecodedRef.current?.(file.id, {
-            duration: decoded.duration,
-            sampleRate: decoded.sampleRate,
-            channels: decoded.channels,
-            peaks: decoded.peaks,
-          });
-          return decoded.buffer;
+          const synthesized = synthesizePresetBuffer(ctx, file.synthPreset, file.duration);
+          cacheBuffer(file.id, synthesized);
+          return { buffer: synthesized };
         } catch {
-          return null;
+          return { buffer: null, error: 'context_error' };
         }
       }
 
-      return null;
+      const localFile = localFileMapRef.current.get(file.id);
+      if (!localFile) {
+        return { buffer: null, error: 'missing_file' };
+      }
+
+      try {
+        const decoded = await decodeAudioFile(localFile, ctx);
+        cacheBuffer(file.id, decoded.buffer);
+        onLocalDecodedRef.current?.(file.id, {
+          duration: decoded.duration,
+          sampleRate: decoded.sampleRate,
+          channels: decoded.channels,
+          peaks: decoded.peaks,
+        });
+        return { buffer: decoded.buffer };
+      } catch {
+        return { buffer: null, error: 'decode_error' };
+      }
     },
-    [cacheBuffer, getAudioContext]
+    [cacheBuffer]
   );
 
   const tick = useCallback(() => {
@@ -192,32 +234,46 @@ export function useAudioPlayer(
   const playFile = useCallback(
     async (file: SoundFile, startOffset = 0) => {
       const reqId = ++requestIdRef.current;
-      const ctx = getAudioContext();
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
-      }
-
       stopSourceNode();
       stopRaf();
       activeFileRef.current = file;
       setPlayingId(file.id);
 
-      const buffer = await getOrCreateBuffer(file);
-      // Bail if user clicked another file while this one was decoding
+      let ctx: AudioContext;
+      try {
+        ctx = await ensureRunningContext();
+      } catch {
+        if (requestIdRef.current !== reqId) return;
+        setIsPlaying(false);
+        onPlaybackErrorRef.current?.(file, 'context_error');
+        return;
+      }
+
+      if (requestIdRef.current !== reqId) return;
+
+      const { buffer, error } = await getOrCreateBuffer(file, ctx);
       if (requestIdRef.current !== reqId) return;
 
       if (!buffer) {
         setIsPlaying(false);
         setDuration(file.duration);
         setCurrentTime(0);
+        if (error) onPlaybackErrorRef.current?.(file, error);
         return;
+      }
+
+      if (!gainRef.current) {
+        const gain = ctx.createGain();
+        gain.gain.value = volumeRef.current;
+        gain.connect(ctx.destination);
+        gainRef.current = gain;
       }
 
       const safeOffset = Math.max(0, Math.min(startOffset, Math.max(0, buffer.duration - 0.01)));
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.loop = loopRef.current;
-      src.connect(gainRef.current!);
+      src.connect(gainRef.current);
 
       sourceRef.current = src;
       offsetRef.current = safeOffset;
@@ -239,13 +295,20 @@ export function useAudioPlayer(
         }
       };
 
-      src.start(0, safeOffset);
-      rafRef.current = requestAnimationFrame(tick);
+      try {
+        src.start(0, safeOffset);
+        rafRef.current = requestAnimationFrame(tick);
+      } catch {
+        sourceRef.current = null;
+        setIsPlaying(false);
+        onPlaybackErrorRef.current?.(file, 'context_error');
+      }
     },
-    [getAudioContext, getOrCreateBuffer, stopRaf, stopSourceNode, tick]
+    [ensureRunningContext, getOrCreateBuffer, stopRaf, stopSourceNode, tick]
   );
 
   const pause = useCallback(() => {
+    requestIdRef.current++;
     const ctx = ctxRef.current;
     if (ctx && isPlaying) {
       offsetRef.current = Math.min(
@@ -301,6 +364,7 @@ export function useAudioPlayer(
 
   const setVolume = useCallback((v: number) => {
     const clamped = Math.max(0, Math.min(1, v));
+    volumeRef.current = clamped;
     setVolumeState(clamped);
     if (gainRef.current) {
       gainRef.current.gain.value = clamped;
@@ -313,10 +377,14 @@ export function useAudioPlayer(
 
   useEffect(() => {
     return () => {
+      requestIdRef.current++;
       stopSourceNode();
       stopRaf();
       if (ctxRef.current) {
-        void ctxRef.current.close();
+        const ctx = ctxRef.current;
+        ctxRef.current = null;
+        gainRef.current = null;
+        void ctx.close().catch(() => {});
       }
     };
   }, [stopRaf, stopSourceNode]);
@@ -337,6 +405,7 @@ export function useAudioPlayer(
     stop,
     registerDecodedBuffer,
     registerLocalFile,
+    hasLocalFile,
     getAudioContext,
   };
 }

@@ -124,6 +124,17 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastClickedIdRef = useRef<string | null>(null);
 
+  const showToast = useCallback(
+    (text: string, tone: ToastMessage['tone'] = 'neutral', undoAction?: () => void) => {
+      const id = makeId('toast');
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone, undoAction }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+    },
+    []
+  );
+
   const handleLocalDecoded = useCallback(
     (
       fileId: string,
@@ -146,7 +157,23 @@ export default function App() {
     []
   );
 
-  const player = useAudioPlayer(undefined, handleLocalDecoded);
+  const handlePlaybackError = useCallback(
+    (file: SoundFile, reason: 'missing_file' | 'decode_error' | 'context_error') => {
+      if (reason === 'missing_file') {
+        showToast(
+          `Re-open the folder to play "${file.name}" — browsers clear local file access after closing.`,
+          'warning'
+        );
+      } else if (reason === 'decode_error') {
+        showToast(`Could not decode "${file.name}" in this browser.`, 'warning');
+      } else {
+        showToast('Audio device unavailable. Click Play again to restart audio.', 'warning');
+      }
+    },
+    [showToast]
+  );
+
+  const player = useAudioPlayer(undefined, handleLocalDecoded, handlePlaybackError);
 
   // Sync dark class on <html>
   useEffect(() => {
@@ -168,17 +195,6 @@ export default function App() {
   useEffect(() => {
     savePaneWidths(paneWidths);
   }, [paneWidths]);
-
-  const showToast = useCallback(
-    (text: string, tone: ToastMessage['tone'] = 'neutral', undoAction?: () => void) => {
-      const id = makeId('toast');
-      setToasts((prev) => [...prev.slice(-2), { id, text, tone, undoAction }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
-    },
-    []
-  );
 
   // Fast lookup maps
   const foldersById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
@@ -596,9 +612,32 @@ export default function App() {
         }
 
         const placeholderPeaks = Array.from({ length: 96 }, () => 0.14);
+        const existingByPath = new Map<string, SoundFile>();
+        const existingByNameSize = new Map<string, SoundFile>();
+        for (const f of files) {
+          if (f.source !== 'local') continue;
+          if (f.relativePath) existingByPath.set(f.relativePath.toLowerCase(), f);
+          existingByNameSize.set(`${f.name.toLowerCase()}::${f.sizeBytes}`, f);
+        }
+
+        let relinkedCount = 0;
+        let firstTouchedId: string | null = null;
 
         for (let i = 0; i < audioEntries.length; i++) {
           const entry = audioEntries[i];
+          const relPath = [...entry.pathSegments, entry.file.name].join('\\');
+          const matched =
+            existingByPath.get(relPath.toLowerCase()) ??
+            existingByNameSize.get(`${entry.file.name.toLowerCase()}::${entry.file.size}`);
+
+          if (matched) {
+            // Re-attach the live File handle to the existing tagged record without duplicating
+            player.registerLocalFile(matched.id, entry.file);
+            relinkedCount++;
+            if (!firstTouchedId) firstTouchedId = matched.id;
+            continue;
+          }
+
           const folderRes =
             entry.pathSegments.length > 0
               ? ensureFolderPath(entry.pathSegments, nextFolders, null)
@@ -631,7 +670,7 @@ export default function App() {
             name: entry.file.name,
             extension: ext,
             folderId,
-            relativePath: [...entry.pathSegments, entry.file.name].join('\\'),
+            relativePath: relPath,
             duration,
             sampleRate,
             bitDepth,
@@ -650,22 +689,39 @@ export default function App() {
           });
         }
 
-        setFolders(nextFolders);
-        setFiles((prev) => [...newFiles, ...prev]);
-        setSelectedIds([newFiles[0].id]);
-        setFocusedId(newFiles[0].id);
-        setActiveSmartView('all');
-        setSelectedFolderId(null);
+        if (newFiles.length > 0) {
+          setFolders(nextFolders);
+          setFiles((prev) => [...newFiles, ...prev]);
+          setSelectedIds([newFiles[0].id]);
+          setFocusedId(newFiles[0].id);
+          setActiveSmartView('all');
+          setSelectedFolderId(null);
+        } else if (firstTouchedId) {
+          setSelectedIds([firstTouchedId]);
+          setFocusedId(firstTouchedId);
+        }
 
-        showToast(
-          `Added ${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'} — click play to load waveform`,
-          'success'
-        );
+        if (newFiles.length > 0 && relinkedCount > 0) {
+          showToast(
+            `Added ${newFiles.length} new file${newFiles.length === 1 ? '' : 's'} and re-linked ${relinkedCount} existing`,
+            'success'
+          );
+        } else if (relinkedCount > 0) {
+          showToast(
+            `Re-linked ${relinkedCount} existing file${relinkedCount === 1 ? '' : 's'} — tags preserved and ready to play`,
+            'success'
+          );
+        } else {
+          showToast(
+            `Added ${newFiles.length} audio file${newFiles.length === 1 ? '' : 's'} — click play to load waveform`,
+            'success'
+          );
+        }
       } finally {
         setIsImporting(false);
       }
     },
-    [ensureFolderPath, folders, player, selectedFolderId, showToast]
+    [ensureFolderPath, files, folders, player, selectedFolderId, showToast]
   );
 
   const handleOpenLocalFolder = useCallback(async () => {
